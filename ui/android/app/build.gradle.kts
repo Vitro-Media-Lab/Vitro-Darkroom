@@ -28,8 +28,8 @@ android {
         buildConfigField("String", "EXPORT_DIR", if (playBuild) "\"Vitro Darkroom\"" else "\"dt-darkroom\"")
         minSdk = 29
         targetSdk = 36
-        versionCode = 44
-        versionName = "0.6.1"
+        versionCode = 45
+        versionName = "0.6.2"
         ndk {
             // libdarktable will only be built for arm64; keep the APK honest now.
             abiFilters += listOf("arm64-v8a")
@@ -61,6 +61,16 @@ android {
             storePassword = (findProperty("dt.release.storePassword") as String?) ?: System.getenv("DT_RELEASE_STORE_PASSWORD")
             keyAlias = (findProperty("dt.release.keyAlias") as String?) ?: System.getenv("DT_RELEASE_KEY_ALIAS")
             keyPassword = (findProperty("dt.release.keyPassword") as String?) ?: System.getenv("DT_RELEASE_KEY_PASSWORD")
+        }
+    }
+
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                // StoreShotsTest writes its PNGs only in record mode
+                it.systemProperty("roborazzi.test.record", "true")
+            }
         }
     }
 
@@ -238,6 +248,12 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    // store listing screens rendered on the JVM with real frames (app/src/test/.../StoreShotsTest.kt)
+    testImplementation("org.robolectric:robolectric:4.16.1")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.82.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.82.0")
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
     // screen renders on the JVM (app/src/screenshotTest): every screen as a PNG, to look at
     // layouts without a device. ./gradlew updateDebugScreenshotTest -> app/src/screenshotTestDebug/reference
     "screenshotTestImplementation"("com.android.tools.screenshot:screenshot-validation-api:0.0.1-alpha11")

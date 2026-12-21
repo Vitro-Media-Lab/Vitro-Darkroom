@@ -125,6 +125,10 @@ fun LicensesScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
                     SmallButton("read the GPL v3") { reading = "GNU General Public License v3" to listOf("GPL-3.0.txt") }
                     SmallButton("source code") { runCatching { uri.openUri(AppInfo.SOURCE_URL) } }
                 }
+                // its own row: three buttons do not fit a narrow phone
+                Row(Modifier.padding(bottom = 10.dp)) {
+                    SmallButton("privacy policy") { runCatching { uri.openUri(AppInfo.PRIVACY_URL) } }
+                }
                 Text("components in this app", color = Dt.text, fontSize = 14.sp, fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
             }

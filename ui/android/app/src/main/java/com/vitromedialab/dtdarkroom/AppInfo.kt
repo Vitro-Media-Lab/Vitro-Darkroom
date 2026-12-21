@@ -17,6 +17,9 @@ object AppInfo {
     /** GPL v3 section 6: where the complete corresponding source is published. Set before release. */
     const val SOURCE_URL = "https://github.com/Vitro-Media-Lab/Vitro-Darkroom"
 
+    /** the privacy policy, as linked from the store listing */
+    const val PRIVACY_URL = "https://github.com/Vitro-Media-Lab/Vitro-Darkroom/blob/main/PRIVACY.md"
+
     /** contact for the written source offer and the privacy policy */
     const val CONTACT = "elijah@vitromedialab.com"
 
