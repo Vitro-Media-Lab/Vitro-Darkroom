@@ -1,9 +1,9 @@
-# Privacy policy: dt darkroom
+# Privacy policy: Vitro Darkroom
 
-*Draft for the Google Play listing. Working app name; publisher: Vitro Media Lab, LLC.*
-*Effective date: [date of first release]*
+*Publisher: Vitro Media Lab, LLC.*
+*Effective date: December 21, 2026*
 
-dt darkroom is a photo editor that works entirely on your device. It does not collect, store
+Vitro Darkroom is a photo editor that works entirely on your device. It does not collect, store
 remotely, share or sell any personal data.
 
 **No network access.** The app does not request Android's internet permission, so it cannot send
@@ -15,6 +15,11 @@ photo access, the folders you add to its library, only to show, organize and edi
 device. Edits are saved in the app's private storage and, when
 you choose, as XMP sidecar files or style files where you save them. Exports are written to
 `Pictures/Vitro Darkroom` (or to the location you choose). Nothing is uploaded.
+
+**All files access.** To edit photos in place on an SD card or USB drive and to write sidecar files
+next to your photos, Android requires its "all files access" permission. The app asks for it only
+when you add such a folder, uses it only to read the photos in the folders you add and to write
+sidecar files beside them, and works without it on the phone's own photo folders.
 
 **Data kept on the device.** To reopen your last photo after Android closes the app, the app keeps
 a reference to that file, its current edit (an XMP file), its settings and darktable's own
