@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dtandroid-host <host@dtandroid.invalid>
+Date: Sat, 12 Dec 2026 09:02:51 -0500
+Subject: [PATCH 04/23] cmake: DTE_SOURCE_DIR hook for the dtandroid engine
+ (libdte, dte-cli)
+
+When DTE_SOURCE_DIR points at dtandroid/engine, its CMakeLists.txt is
+added as a subdirectory of src/ so it builds libdte and dte-cli against
+lib_darktable with darktable's include paths and flags.
+---
+ src/CMakeLists.txt | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index c6a87b31ef..a000192b2c 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -1366,6 +1366,12 @@ endif()
+ # have a command line interface
+ add_subdirectory(cli)
+ 
++# dtandroid engine API (libdte + dte-cli); its sources live outside the tree
++set(DTE_SOURCE_DIR "" CACHE PATH "directory with dte.h/dte.c/CMakeLists.txt (dtandroid/engine)")
++if(DTE_SOURCE_DIR)
++  add_subdirectory(${DTE_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/dte)
++endif()
++
+ # have a Model Context Protocol server exposing the raw engine to AI agents
+ if(USE_MCP)
+   add_subdirectory(mcp)

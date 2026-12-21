@@ -1,0 +1,7 @@
+Warning: SDK processing. This version only understands SDK XML versions up to 3 but an SDK XML file of version 4 was encountered. This can happen if you use versions of Android Studio and the command-line tools that were released at different times.
+native libs: 51
+note: optional dte_set_gpu not in libdte.so (app falls back)
+asset zip (extracted to filesDir/share): 51 kernels-spv/*.spv, 33 spektrafilm pack files, 56 lensfun files
+APK checks: OK
+/mnt/user-data/outputs/dt-darkroom-0.3.1.apk (48M)
+EXIT 0

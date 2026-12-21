@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dtandroid <dtandroid@localhost>
+Date: Sun, 13 Dec 2026 23:32:44 -0500
+Subject: [PATCH 07/23] dtvk: persistent Vulkan pipeline cache
+ (DTVK_PIPELINE_CACHE)
+
+---
+ src/common/dtvk/dtvk_core.c | 94 ++++++++++++++++++++++++++++++++++++-
+ src/common/dtvk/dtvk_core.h |  4 ++
+ 2 files changed, 97 insertions(+), 1 deletion(-)
+
+diff --git a/src/common/dtvk/dtvk_core.c b/src/common/dtvk/dtvk_core.c
+index 023a7cd7e3..7e84dd871f 100644
+--- a/src/common/dtvk/dtvk_core.c
++++ b/src/common/dtvk/dtvk_core.c
+@@ -60,6 +60,11 @@ uint64_t dtvk_dispatch_count(void) { return g_ndispatch; }
+     if(g_verbose) fprintf(stderr, "[dtvk] %s\n", g_err);      \
+   } while(0)
+ #endif
++#ifdef DTVK_IN_DARKTABLE
++#define LOG(fmt, ...) dt_print(DT_DEBUG_OPENCL, "[dtvk] " fmt, __VA_ARGS__)
++#else
++#define LOG(fmt, ...) do { if(g_verbose) fprintf(stderr, "[dtvk] " fmt "\n", __VA_ARGS__); } while(0)
++#endif
+ 
+ struct dtvk_mem_t
+ {
+@@ -127,6 +132,9 @@ typedef struct dtvk_dev_t
+   VkInstance inst;
+   VkPhysicalDevice phys;
+   VkDevice dev;
++  VkPipelineCache pcache;   // persistent across launches (DTVK_PIPELINE_CACHE)
++  int pcache_dirty;
++  int pipelines_created;
+   VkQueue queue;
+   uint32_t qfam;
+   VkPhysicalDeviceProperties props;
+@@ -602,6 +610,38 @@ int dtvk_init(const dtvk_init_opts_t *opts)
+     return -1;
+   }
+   vkGetDeviceQueue(g.dev, g.qfam, 0, &g.queue);
++  {
++    // Persistent pipeline cache: the driver validates the header (vendor, device,
++    // driver UUID) and ignores stale or foreign data, so a bad file only costs a recompile.
++    void *blob = NULL;
++    size_t blen = 0;
++    const char *cp = getenv("DTVK_PIPELINE_CACHE");
++    if(cp && *cp)
++    {
++      FILE *f = DTVK_FOPEN(cp, "rb");
++      if(f)
++      {
++        if(fseek(f, 0, SEEK_END) == 0)
++        {
++          const long n = ftell(f);
++          if(n > 0 && n < (256L << 20) && fseek(f, 0, SEEK_SET) == 0 && (blob = malloc((size_t)n)))
++            blen = fread(blob, 1, (size_t)n, f) == (size_t)n ? (size_t)n : 0;
++        }
++        fclose(f);
++      }
++    }
++    VkPipelineCacheCreateInfo pci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
++                                      .initialDataSize = blen, .pInitialData = blen ? blob : NULL };
++    if(vkCreatePipelineCache(g.dev, &pci, NULL, &g.pcache) != VK_SUCCESS)
++    {
++      pci.initialDataSize = 0;
++      pci.pInitialData = NULL;
++      if(vkCreatePipelineCache(g.dev, &pci, NULL, &g.pcache) != VK_SUCCESS) g.pcache = VK_NULL_HANDLE;
++    }
++    free(blob);
++    g.pcache_dirty = 0;
++    LOG("pipeline cache: %s (%zu bytes loaded)", cp && *cp ? cp : "(memory only)", blen);
++  }
+   VkCommandPoolCreateInfo cpi = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+                                   .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
+                                   .queueFamilyIndex = g.qfam };
+@@ -678,18 +718,68 @@ static void prog_unload(prog_t *p)
+   p->path = path;
+ }
+ 
++static void pcache_save_locked(void)
++{
++  const char *cp = getenv("DTVK_PIPELINE_CACHE");
++  if(!g.pcache || !g.pcache_dirty || !cp || !*cp) return;
++  size_t n = 0;
++  if(vkGetPipelineCacheData(g.dev, g.pcache, &n, NULL) != VK_SUCCESS || !n) return;
++  void *blob = malloc(n);
++  if(!blob) return;
++  if(vkGetPipelineCacheData(g.dev, g.pcache, &n, blob) == VK_SUCCESS)
++  {
++    char *tmp = malloc(strlen(cp) + 8);
++    if(tmp)
++    {
++      sprintf(tmp, "%s.tmp", cp);
++      FILE *f = DTVK_FOPEN(tmp, "wb");
++      int ok = 0;
++      if(f)
++      {
++        ok = fwrite(blob, 1, n, f) == n;
++        ok = (fclose(f) == 0) && ok;
++      }
++      if(ok && rename(tmp, cp) == 0)
++      {
++        g.pcache_dirty = 0;
++        LOG("pipeline cache saved: %zu bytes", n);
++      }
++      else
++        remove(tmp);
++      free(tmp);
++    }
++  }
++  free(blob);
++}
++
++void dtvk_save_pipeline_cache(void)
++{
++  if(!g.inited) return;
++  LOCK();
++  pcache_save_locked();
++  UNLOCK();
++}
++
++int dtvk_pipelines_created(void)
++{
++  return g.pipelines_created;
++}
++
+ void dtvk_cleanup(void)
+ {
+   if(!g.inited) return;
+   LOCK();
+   submit_wait();
+   vkDeviceWaitIdle(g.dev);
++  pcache_save_locked();
+   for(int i = 0; i < g_nk; i++) kernel_unbuild(&g_k[i]);
+   for(int i = 0; i < DT_OPENCL_MAX_PROGRAMS; i++) prog_unload(&g_prog[i]);
+   mem_destroy(g.staging);
+   mem_destroy(g.pod_ring);
+   mem_destroy(g.dummy_buf);
+   mem_destroy(g.dummy_img);
++  if(g.pcache) vkDestroyPipelineCache(g.dev, g.pcache, NULL);
++  g.pcache = VK_NULL_HANDLE;
+   vkDestroyDescriptorPool(g.dev, g.dpool, NULL);
+   vkDestroyFence(g.dev, g.fence, NULL);
+   vkDestroyCommandPool(g.dev, g.cpool, NULL);
+@@ -1019,7 +1109,7 @@ static VkPipeline kernel_pipeline(kstate_t *k, const uint32_t local[3])
+                                                 .pSpecializationInfo = ns ? &spi : NULL },
+                                      .layout = k->layout };
+   VkPipeline pipe = VK_NULL_HANDLE;
+-  const VkResult r = vkCreateComputePipelines(g.dev, VK_NULL_HANDLE, 1, &ci, NULL, &pipe);
++  const VkResult r = vkCreateComputePipelines(g.dev, g.pcache, 1, &ci, NULL, &pipe);
+   if(r != VK_SUCCESS)
+   {
+     ERR("kernel %s: vkCreateComputePipelines failed %d", k->name, r);
+@@ -1033,6 +1123,8 @@ static VkPipeline kernel_pipeline(kstate_t *k, const uint32_t local[3])
+     memmove(&k->pipes[0], &k->pipes[1], sizeof(pipe_entry_t) * (DTVK_MAX_PIPES - 1));
+     k->npipes--;
+   }
++  g.pcache_dirty = 1;
++  g.pipelines_created++;
+   pipe_entry_t *e = &k->pipes[k->npipes++];
+   e->pipe = pipe;
+   e->nkey = nkey;
+diff --git a/src/common/dtvk/dtvk_core.h b/src/common/dtvk/dtvk_core.h
+index 86ec5ff791..faae5a7900 100644
+--- a/src/common/dtvk/dtvk_core.h
++++ b/src/common/dtvk/dtvk_core.h
+@@ -37,6 +37,10 @@ typedef struct dtvk_device_info_t
+ /** returns number of usable devices (0 or 1 for now), negative on error */
+ int dtvk_init(const dtvk_init_opts_t *opts);
+ void dtvk_cleanup(void);
++/** write the Vulkan pipeline cache to $DTVK_PIPELINE_CACHE if new pipelines were built */
++void dtvk_save_pipeline_cache(void);
++/** pipelines compiled since dtvk_init (cold vs warm diagnostics) */
++int dtvk_pipelines_created(void);
+ int dtvk_get_device_info(int devid, dtvk_device_info_t *info);
+ const char *dtvk_device_name(int devid);
+ /** memory budget used by the alloc functions (darktable: dev[].used_available) */

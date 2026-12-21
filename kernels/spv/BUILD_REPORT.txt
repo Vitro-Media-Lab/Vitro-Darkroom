@@ -1,0 +1,59 @@
+# kernel build 2026-12-12T01:49:53-05:00
+# clspv: /home/claude/tools/clspv/bin/clspv (/home/claude/tools/build/clspv-0e2b08e/bin/clspv)
+# flags: -w -DUNKNOWN=1 -DDT_OPENCL_FAST=0 -I/home/claude/darktable/data/kernels --fp64=0
+# kernels: /home/claude/darktable/data/kernels
+agx OK 0s caps: StorageImageWriteWithoutFormat 
+atrous OK 0s caps: StorageImageWriteWithoutFormat 
+basecurve OK 0s caps: StorageImageWriteWithoutFormat VariablePointersStorageBuffer 
+basic OK 4s caps: Int64 Int16 Int8 StorageImageWriteWithoutFormat VariablePointersStorageBuffer 
+basicadj OK 0s caps: StorageImageWriteWithoutFormat VariablePointersStorageBuffer 
+bilateral FAIL(validate) 1s
+bilinear OK 1s caps: StorageImageWriteWithoutFormat 
+blendop OK 1s caps: Int16 Int8 StorageImageWriteWithoutFormat VariablePointersStorageBuffer 
+bloom OK 0s caps: StorageImageWriteWithoutFormat 
+blurs OK 0s caps: StorageImageWriteWithoutFormat 
+bspline OK 0s caps: StorageImageWriteWithoutFormat 
+cacorrect OK 0s caps: StorageImageWriteWithoutFormat 
+cacorrectrgb OK 0s caps: StorageImageWriteWithoutFormat 
+capture OK 0s caps: Int8 StorageImageWriteWithoutFormat 
+channelmixer OK 0s caps: StorageImageWriteWithoutFormat 
+colorequal OK 1s caps: StorageImageWriteWithoutFormat 
+colorharmonizer OK 1s caps: StorageImageWriteWithoutFormat 
+colorreconstruction FAIL(validate) 0s
+colorspaces OK 1s caps: Int16 StorageImageWriteWithoutFormat VariablePointersStorageBuffer 
+contrastntexture OK 1s caps: StorageImageWriteWithoutFormat 
+demosaic_amaze OK 1s caps: Int8 StorageImageWriteWithoutFormat VariablePointersStorageBuffer VariablePointers 
+demosaic_lmmse OK 0s caps: StorageImageWriteWithoutFormat VariablePointersStorageBuffer 
+demosaic_markesteijn FAIL(compile) 0s
+demosaic_other OK 0s caps: Int8 StorageImageWriteWithoutFormat 
+demosaic_ppg OK 1s caps: StorageImageWriteWithoutFormat 
+demosaic_rcd OK 0s caps: Int8 StorageImageWriteWithoutFormat VariablePointersStorageBuffer VariablePointers 
+demosaic_vng OK 0s caps: Int8 StorageImageWriteWithoutFormat VariablePointersStorageBuffer VariablePointers 
+denoiseprofile OK 0s caps: StorageImageWriteWithoutFormat 
+diffuse OK 1s caps: Int64 Int8 StorageImageWriteWithoutFormat 
+dng_opcode OK 0s caps: StorageImageWriteWithoutFormat 
+dwt OK 1s caps: StorageImageWriteWithoutFormat 
+extended OK 1s caps: Int16 StorageImageWriteWithoutFormat 
+filmic OK 1s caps: Int64 Int16 StorageImageWriteWithoutFormat VariablePointersStorageBuffer 
+gaussian OK 0s caps: StorageImageWriteWithoutFormat 
+grain OK 0s caps: StorageImageWriteWithoutFormat 
+guided_filter OK 0s caps: StorageImageWriteWithoutFormat 
+hazeremoval OK 0s caps: StorageImageWriteWithoutFormat 
+highpass OK 0s caps: StorageImageWriteWithoutFormat 
+liquify OK 0s caps: StorageImageWriteWithoutFormat 
+locallaplacian OK 0s caps: StorageImageWriteWithoutFormat 
+lut3d OK 0s caps: StorageImageWriteWithoutFormat 
+negadoctor OK 1s caps: StorageImageWriteWithoutFormat 
+nlmeans OK 0s caps: StorageImageWriteWithoutFormat 
+overlay OK 0s caps: Int8 StorageImageWriteWithoutFormat 
+permutohedral FAIL(validate) 1s
+retouch OK 1s caps: Int16 StorageImageWriteWithoutFormat VariablePointersStorageBuffer VariablePointers 
+rgbcurve OK 0s caps: StorageImageWriteWithoutFormat VariablePointersStorageBuffer 
+rgblevels OK 1s caps: StorageImageWriteWithoutFormat VariablePointersStorageBuffer 
+satcurve OK 0s caps: StorageImageWriteWithoutFormat VariablePointersStorageBuffer 
+sharpen OK 0s caps: StorageImageWriteWithoutFormat 
+sigmoid OK 0s caps: StorageImageWriteWithoutFormat 
+soften OK 0s caps: StorageImageWriteWithoutFormat 
+spektrafilm OK 0s caps: Int16 StorageImageWriteWithoutFormat VariablePointersStorageBuffer 
+spektrafilm.nativefma OK 0s caps: Int16 StorageImageWriteWithoutFormat VariablePointersStorageBuffer 
+toneequal OK 1s caps: Int16 StorageImageWriteWithoutFormat 

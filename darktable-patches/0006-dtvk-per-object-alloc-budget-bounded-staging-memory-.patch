@@ -1,0 +1,190 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dtandroid-host <host@dtandroid.invalid>
+Date: Sun, 13 Dec 2026 23:02:24 -0500
+Subject: [PATCH 06/23] dtvk: per-object alloc budget, bounded staging, memory
+ accounting
+
+- alloc_device/alloc_device_buffer refuse only an object larger than the
+  budget, like opencl.c; the cumulative fit is darktable's tiling logic
+- image <-> host transfers go through a staging buffer of at most 64 MB
+  in row bands (a 61 MP RGBA float image is ~1 GB, phones have 4 GB)
+- track the bytes actually allocated per object; report device memory
+  in use/peak with -d memory -d verbose
+- DTVK_FORCE_BUDGET_MB (tests): set the budget exactly
+---
+ src/common/dtvk/dtvk_core.c   | 77 +++++++++++++++++++++++------------
+ src/common/dtvk/opencl_dtvk.c |  3 ++
+ 2 files changed, 54 insertions(+), 26 deletions(-)
+
+diff --git a/src/common/dtvk/dtvk_core.c b/src/common/dtvk/dtvk_core.c
+index 4d1e466540..023a7cd7e3 100644
+--- a/src/common/dtvk/dtvk_core.c
++++ b/src/common/dtvk/dtvk_core.c
+@@ -73,6 +73,7 @@ struct dtvk_mem_t
+   int width, height, bpp;
+   VkFormat fmt;
+   struct dtvk_mem_t *next_free;
++  size_t alloc_size; // bytes added to g.used_mem
+ };
+ 
+ typedef struct pipe_entry_t
+@@ -146,6 +147,7 @@ typedef struct dtvk_dev_t
+   cl_int sticky_err;
+   char name[320];
+   VkDeviceSize max_alloc;
++  size_t peak_mem;
+ } dtvk_dev_t;
+ 
+ #ifdef PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP
+@@ -251,6 +253,11 @@ static cl_int submit_wait(void)
+     mem_destroy(m);
+   }
+   if(err != CL_SUCCESS) g.sticky_err = err;
++  if(g.used_mem > g.peak_mem) g.peak_mem = g.used_mem;
++#ifdef DTVK_IN_DARKTABLE
++  dt_print(DT_DEBUG_MEMORY | DT_DEBUG_VERBOSE, "[dtvk] device memory in use %zu MB, peak %zu MB",
++           g.used_mem >> 20, g.peak_mem >> 20);
++#endif
+   return err;
+ }
+ 
+@@ -296,6 +303,7 @@ static cl_mem buffer_create(size_t size, int force_host)
+   if(g.memprops.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+     vkMapMemory(g.dev, m->memory, 0, VK_WHOLE_SIZE, 0, &m->mapped);
+   g.used_mem += req.size;
++  m->alloc_size = req.size;
+   return m;
+ fail:
+   ERR("buffer_create(%zu) failed", size);
+@@ -358,6 +366,7 @@ static cl_mem image_create(int w, int h, int bpp)
+                                .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
+   if(vkCreateImageView(g.dev, &vi, NULL, &m->view) != VK_SUCCESS) goto fail;
+   g.used_mem += req.size;
++  m->alloc_size = req.size;
+   // transition to GENERAL in the command stream; it stays there for its whole life
+   if(cmd_begin()) goto fail;
+   VkImageMemoryBarrier ib = { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+@@ -391,13 +400,14 @@ static void mem_destroy(cl_mem m)
+     VkDeviceSize sz = 0;
+     (void)sz;
+     vkFreeMemory(g.dev, m->memory, NULL);
+-    g.used_mem = g.used_mem > m->size ? g.used_mem - m->size : 0;
++    g.used_mem = g.used_mem > m->alloc_size ? g.used_mem - m->alloc_size : 0;
+   }
+   free(m);
+ }
+ 
+ static int staging_ensure(size_t size)
+ {
++  /* callers chunk large transfers; staging never needs more than DTVK_STAGING_MAX-ish */
+   if(g.staging && g.staging->size >= size) return 0;
+   submit_wait();
+   mem_destroy(g.staging);
+@@ -1455,8 +1465,10 @@ cl_int dt_opencl_local_buffer_opt(const int devid, const int kernel, dt_opencl_l
+ void *dt_opencl_alloc_device(const int devid, const int width, const int height, const int bpp)
+ {
+   if(!DEVOK(devid)) return NULL;
++  /* same test as darktable's opencl.c: one object must fit the budget; the cumulative
++     check is darktable's tiling logic (image_fits_device), not the allocator's */
+   if(width > (int)g.props.limits.maxImageDimension2D || height > (int)g.props.limits.maxImageDimension2D
+-     || g.used_mem + (size_t)width * height * bpp > g.budget)
++     || (size_t)width * height * bpp > g.budget)
+   {
+     ERR("alloc_device %dx%d bpp=%d exceeds device limits", width, height, bpp);
+     return NULL;
+@@ -1470,7 +1482,7 @@ void *dt_opencl_alloc_device(const int devid, const int width, const int height,
+ void *dt_opencl_alloc_device_buffer(const int devid, const size_t size)
+ {
+   if(!DEVOK(devid)) return NULL;
+-  if(g.used_mem + size > g.budget)
++  if(size > g.budget)
+   {
+     ERR("alloc_device_buffer %zu exceeds budget", size);
+     return NULL;
+@@ -1615,6 +1627,9 @@ int dt_opencl_fill_buffer(const int devid, cl_mem buffer, const size_t pts, cons
+   return CL_SUCCESS;
+ }
+ 
++/* image <-> host through a bounded staging buffer, in row bands: keeps host memory flat
++   (a 61 MP RGBA float image is ~1 GB; phones have 4 GB in total) */
++#define DTVK_STAGING_MAX ((size_t)64 << 20)
+ static cl_int img_xfer(cl_mem img, void *host, const size_t *origin, const size_t *region,
+                        int rowpitch, int upload)
+ {
+@@ -1624,29 +1639,39 @@ static cl_int img_xfer(cl_mem img, void *host, const size_t *origin, const size_
+   if(ox + w > (size_t)img->width || oy + h > (size_t)img->height) return CL_INVALID_VALUE;
+   const size_t row = w * img->bpp;
+   const size_t pitch = rowpitch ? (size_t)rowpitch : row;
+-  if(staging_ensure(row * h)) return CL_MEM_OBJECT_ALLOCATION_FAILURE;
+-  if(upload)
+-  {
+-    if(pitch == row) memcpy(g.staging->mapped, host, row * h);
+-    else
+-      for(size_t y = 0; y < h; y++)
+-        memcpy((uint8_t *)g.staging->mapped + y * row, (const uint8_t *)host + y * pitch, row);
+-  }
+-  if(cmd_begin()) return CL_OUT_OF_RESOURCES;
+-  VkBufferImageCopy bic = { .bufferOffset = 0, .bufferRowLength = 0, .bufferImageHeight = 0,
+-                            .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+-                            .imageOffset = { (int32_t)ox, (int32_t)oy, 0 },
+-                            .imageExtent = { (uint32_t)w, (uint32_t)h, 1 } };
+-  if(upload) vkCmdCopyBufferToImage(g.cmd, g.staging->buf, img->img, VK_IMAGE_LAYOUT_GENERAL, 1, &bic);
+-  else vkCmdCopyImageToBuffer(g.cmd, img->img, VK_IMAGE_LAYOUT_GENERAL, g.staging->buf, 1, &bic);
+-  cmd_barrier();
+-  const cl_int e = submit_wait();
+-  if(!upload)
+-  {
+-    if(pitch == row) memcpy(host, g.staging->mapped, row * h);
+-    else
+-      for(size_t y = 0; y < h; y++)
+-        memcpy((uint8_t *)host + y * pitch, (const uint8_t *)g.staging->mapped + y * row, row);
++  size_t band = row ? DTVK_STAGING_MAX / row : h;
++  if(band < 1) band = 1;
++  if(band > h) band = h;
++  if(staging_ensure(row * band)) return CL_MEM_OBJECT_ALLOCATION_FAILURE;
++  cl_int e = CL_SUCCESS;
++  for(size_t y0 = 0; y0 < h && e == CL_SUCCESS; y0 += band)
++  {
++    const size_t bh = y0 + band <= h ? band : h - y0;
++    const uint8_t *hsrc = (const uint8_t *)host + y0 * pitch;
++    uint8_t *hdst = (uint8_t *)host + y0 * pitch;
++    if(upload)
++    {
++      if(pitch == row) memcpy(g.staging->mapped, hsrc, row * bh);
++      else
++        for(size_t y = 0; y < bh; y++)
++          memcpy((uint8_t *)g.staging->mapped + y * row, hsrc + y * pitch, row);
++    }
++    if(cmd_begin()) return CL_OUT_OF_RESOURCES;
++    VkBufferImageCopy bic = { .bufferOffset = 0, .bufferRowLength = 0, .bufferImageHeight = 0,
++                              .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
++                              .imageOffset = { (int32_t)ox, (int32_t)(oy + y0), 0 },
++                              .imageExtent = { (uint32_t)w, (uint32_t)bh, 1 } };
++    if(upload) vkCmdCopyBufferToImage(g.cmd, g.staging->buf, img->img, VK_IMAGE_LAYOUT_GENERAL, 1, &bic);
++    else vkCmdCopyImageToBuffer(g.cmd, img->img, VK_IMAGE_LAYOUT_GENERAL, g.staging->buf, 1, &bic);
++    cmd_barrier();
++    e = submit_wait();
++    if(!upload)
++    {
++      if(pitch == row) memcpy(hdst, g.staging->mapped, row * bh);
++      else
++        for(size_t y = 0; y < bh; y++)
++          memcpy(hdst + y * pitch, (const uint8_t *)g.staging->mapped + y * row, row);
++    }
+   }
+   return e;
+ }
+diff --git a/src/common/dtvk/opencl_dtvk.c b/src/common/dtvk/opencl_dtvk.c
+index 937b5039b2..5edb558b22 100644
+--- a/src/common/dtvk/opencl_dtvk.c
++++ b/src/common/dtvk/opencl_dtvk.c
+@@ -362,6 +362,9 @@ void dt_opencl_update_settings(void)
+     const char *env = g_getenv("DTVK_BUDGET_MB");
+     const int cap_mb = env && *env ? atoi(env) : dt_conf_get_int("dtvk_budget_mb");
+     if(cap_mb > 0) d->used_available = MIN(d->used_available, (size_t)cap_mb * DT_MEGA);
++    /* tests only: DTVK_FORCE_BUDGET_MB sets the budget exactly, also above darktable's choice */
++    const char *force = g_getenv("DTVK_FORCE_BUDGET_MB");
++    if(force && atoi(force) > 0) d->used_available = (size_t)atoi(force) * DT_MEGA;
+     if(d->unified_memory) res->cl_uni_memory += d->used_available;
+     dtvk_set_budget(d->used_available);
+     dt_print_nts(DT_DEBUG_OPENCL, "   AVAILABLE MEM SIZE:       %zu MB\n",

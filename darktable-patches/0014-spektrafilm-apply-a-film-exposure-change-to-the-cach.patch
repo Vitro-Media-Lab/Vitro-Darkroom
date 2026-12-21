@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dtandroid <dtandroid@localhost>
+Date: Mon, 14 Dec 2026 19:17:19 -0500
+Subject: [PATCH 14/23] spektrafilm: apply a film exposure change to the cached
+ sim (no rebuild without print auto exposure)
+
+---
+ src/common/spektra_sim.c | 16 ++++++++++++++++
+ src/common/spektra_sim.h |  3 +++
+ src/iop/spektrafilm.c    | 20 +++++++++++++++++---
+ 3 files changed, 36 insertions(+), 3 deletions(-)
+
+diff --git a/src/common/spektra_sim.c b/src/common/spektra_sim.c
+index 7a9dce4fa4..e7a76e7ddb 100644
+--- a/src/common/spektra_sim.c
++++ b/src/common/spektra_sim.c
+@@ -362,6 +362,8 @@ struct sf_sim_t
+   float m_in_f[9];   /* float copy for fast per-pixel path */
+   float ev_scale_f;
+   double ev_scale;
++  /* built with print exposure compensation: the exposure is also in the print tables */
++  bool ev_baked;
+   /* [cr] black_white_filming_exposure_correction: the exposure factor a
+      positive scan's black/white fit asks of the film, applied to the raw after
+      the pre-film spatial effects, as filming.expose does; 1 otherwise */
+@@ -3608,6 +3610,19 @@ double sf_sim_film_dmax(const sf_sim_t *sim,
+   return sim->film_dmax[CLAMP(ch, 0, 2)];
+ }
+ 
++/* Change the film exposure of a built sim. Without print exposure compensation the exposure
++   only scales the input at expose time (ev_scale), so this sets exactly what sf_sim_build would
++   have set for it, no rebuild. Returns false when the sim baked the exposure into its print
++   tables (compensation on): rebuild it then. */
++bool sf_sim_set_exposure(sf_sim_t *s, struct sf_sim_gpu_t *g, const double exposure_comp_ev)
++{
++  if(!s || s->ev_baked) return false;
++  s->ev_scale = pow(2.0, exposure_comp_ev);
++  s->ev_scale_f = (float)s->ev_scale;
++  if(g) g->ev_scale = (float)s->ev_scale;  // as sf_sim_gpu_export() (a kernel argument)
++  return true;
++}
++
+ sf_sim_t *sf_sim_build(const sf_pack_t *pack,
+                        const sf_profile_t *film,
+                        const sf_profile_t *print,
+@@ -3745,6 +3760,7 @@ sf_sim_t *sf_sim_build(const sf_pack_t *pack,
+     mat3_mul(s->m_in, cat, p->input_rgb_to_xyz);
+   }
+   s->ev_scale = pow(2.0, p->exposure_comp_ev);
++  s->ev_baked = p->print_exposure_compensation;
+   s->raw_scale = 1.0;
+ 
+   /* [su] compute_tc_lut: spectra × (sensitivity × window / norm) for an
+diff --git a/src/common/spektra_sim.h b/src/common/spektra_sim.h
+index 3930795450..151efd1730 100644
+--- a/src/common/spektra_sim.h
++++ b/src/common/spektra_sim.h
+@@ -127,6 +127,9 @@ typedef enum sf_lut_kind_t
+ typedef struct sf_pack_t sf_pack_t;
+ typedef struct sf_profile_t sf_profile_t;
+ typedef struct sf_sim_t sf_sim_t;
++/* new film exposure for a built sim without a rebuild; false: rebuild needed (see .c) */
++struct sf_sim_gpu_t;
++bool sf_sim_set_exposure(sf_sim_t *s, struct sf_sim_gpu_t *g, double exposure_comp_ev);
+ 
+ /* ---------------------------------------------------------------- pack -- */
+ 
+diff --git a/src/iop/spektrafilm.c b/src/iop/spektrafilm.c
+index 48116ed851..a006ba7331 100644
+--- a/src/iop/spektrafilm.c
++++ b/src/iop/spektrafilm.c
+@@ -603,7 +603,8 @@ typedef struct dt_iop_spektrafilm_data_t
+   dt_pthread_mutex_t lock;
+   sf_sim_t *sim;
+   sf_sim_gpu_t *gpu; /* float tables for process_cl */
+-  uint64_t sim_key;  /* hash of everything the sim build depends on */
++  uint64_t sim_key;  /* hash of everything the sim build depends on, but exposure_ev */
++  float sim_ev;      /* exposure_ev the sim currently applies */
+   /* the build for sim_key got as far as a loaded pack. With sim NULL it then
+      failed on a profile or in the engine, which the same key will fail on
+      again, so it is not retried until the key changes. */
+@@ -1749,7 +1750,9 @@ static sf_sim_t *_ensure_sim(dt_iop_spektrafilm_data_t *d,
+      different one entirely */
+   key = _mix64(key, &p->upsampling_hash, sizeof p->upsampling_hash);
+   key = _mix64(key, &p->paper_hash, sizeof p->paper_hash);
+-  key = _mix64(key, &p->exposure_ev, sizeof p->exposure_ev);
++  /* exposure_ev is not in the key: without print auto exposure it only scales the input at
++     expose time and sf_sim_set_exposure() applies it to the cached sim (a slider step then
++     costs no rebuild); with print auto exposure that call refuses and the sim is rebuilt */
+   key = _mix64(key, &p->print_exposure_ev, sizeof p->print_exposure_ev);
+   key = _mix64(key, &p->print_auto_exposure, sizeof p->print_auto_exposure);
+   key = _mix64(key, &p->print_contrast, sizeof p->print_contrast);
+@@ -1808,7 +1811,17 @@ static sf_sim_t *_ensure_sim(dt_iop_spektrafilm_data_t *d,
+ 
+   dt_pthread_mutex_lock(&d->lock);
+   /* a hit, or a build this key already failed: sim_error still holds why */
+-  if(d->sim_key == key && (d->sim || d->sim_tried))
++  gboolean hit = d->sim_key == key && (d->sim || d->sim_tried);
++  if(hit && d->sim && d->sim_ev != p->exposure_ev)
++  {
++    /* the same float difference as sp.exposure_comp_ev in the build below */
++    const float ev = p->exposure_ev - p->push_pull_stops;
++    if(sf_sim_set_exposure(d->sim, d->gpu, ev))
++      d->sim_ev = p->exposure_ev;
++    else
++      hit = FALSE;
++  }
++  if(hit)
+   {
+     sf_sim_t *s = d->sim;
+     _apply_output_gain(d);
+@@ -1834,6 +1847,7 @@ static sf_sim_t *_ensure_sim(dt_iop_spektrafilm_data_t *d,
+     d->sim = NULL;
+   }
+   d->sim_key = key;
++  d->sim_ev = p->exposure_ev;
+   d->sim_tried = FALSE;
+   d->sim_error[0] = 0;
+   d->sim_warning[0] = 0;

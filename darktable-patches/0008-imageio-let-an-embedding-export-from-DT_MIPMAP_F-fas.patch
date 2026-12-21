@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dtandroid <dtandroid@localhost>
+Date: Mon, 14 Dec 2026 00:06:01 -0500
+Subject: [PATCH 08/23] imageio: let an embedding export from DT_MIPMAP_F (fast
+ previews)
+
+---
+ src/imageio/imageio.c        | 7 ++++++-
+ src/imageio/imageio_common.h | 3 +++
+ 2 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/src/imageio/imageio.c b/src/imageio/imageio.c
+index e26a15bb5c..f240095daa 100644
+--- a/src/imageio/imageio.c
++++ b/src/imageio/imageio.c
+@@ -1065,6 +1065,11 @@ static double _get_pipescale(dt_dev_pixelpipe_t *pipe,
+   return fmin(scalex, scaley);
+ }
+ 
++/* Input buffer for exports. DT_MIPMAP_FULL normally; an embedding (the dtandroid engine)
++   sets DT_MIPMAP_F to render previews from the downscaled mosaic that darkroom's
++   preview pipe uses, so a 60 MP raw never goes through the pipe at full size. */
++dt_mipmap_size_t dt_imageio_export_input_mip = DT_MIPMAP_FULL;
++
+ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+                                       const char *filename,
+                                       dt_imageio_module_format_t *format,
+@@ -1099,7 +1104,7 @@ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+     dt_set_backthumb_time(600.0); // make sure we don't interfere
+ 
+   dt_mipmap_buffer_t buf;
+-  dt_mipmap_cache_get(&buf, imgid, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
++  dt_mipmap_cache_get(&buf, imgid, dt_imageio_export_input_mip, DT_MIPMAP_BLOCKING, 'r');
+ 
+   const dt_image_t *img = &dev.image_storage;
+ 
+diff --git a/src/imageio/imageio_common.h b/src/imageio/imageio_common.h
+index 55f7df6f6c..746c28c354 100644
+--- a/src/imageio/imageio_common.h
++++ b/src/imageio/imageio_common.h
+@@ -111,6 +111,9 @@ gboolean dt_imageio_export(const dt_imgid_t imgid,
+                       const int total,
+                       dt_export_metadata_t *metadata);
+ 
++/* which mip an export reads (default DT_MIPMAP_FULL); see imageio.c */
++extern dt_mipmap_size_t dt_imageio_export_input_mip;
++
+ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid, const char *filename,
+                                  struct dt_imageio_module_format_t *format,
+                                  struct dt_imageio_module_data_t *format_params,

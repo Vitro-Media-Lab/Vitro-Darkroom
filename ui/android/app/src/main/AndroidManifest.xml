@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Privacy: no INTERNET (or any network) permission. Nothing is sent anywhere; crash
+         reports stay in filesDir and are copied by hand from Diagnostics. -->
+    <!-- Single photos and sidecars come in through the Storage Access Framework (OpenDocument /
+         CreateDocument); exports go to MediaStore. Media read access is for the library only. -->
+    <!-- Vulkan 1.1 is wanted for the GPU path but not required: darktable falls back to the CPU. -->
+    <!-- EngineService runs only while an export runs: type mediaProcessing on Android 15+,
+         dataSync on Android 10 to 14 (see EngineService.fgsType). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- library (film rolls): darktable imports by file path, which scoped storage allows for
+         media the app may read. Asked for at "Add folder" only; Android 14+ "select photos" works too. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <!-- long batch exports keep the CPU awake with the screen off -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- optional, asked only when a folder on a USB drive / card reader is added: Android hides
+         those drives from apps without it. Needs a Play declaration (see RELEASE.md). -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="false" />
+    <application
+        android:name=".DtApplication"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:largeHeap="true"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.DtDarkroom">
+        <!-- rotation, resizing, split screen, keyboard and night mode are handled in place:
+             no Activity recreation, the image and its renders stay (DarkroomScreen) -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name=".session.EngineService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProcessing|dataSync" />
+        <!-- GPU vs CPU comparison: a second darktable instance with use_gpu = 0 (dte_init is once per process) -->
+        <service
+            android:name=".engine.CpuDiagService"
+            android:exported="false"
+            android:process=":cpudiag" />
+    </application>
+</manifest>

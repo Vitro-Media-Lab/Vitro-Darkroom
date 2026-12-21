@@ -1,0 +1,232 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: android-native <an@localhost>
+Date: Sat, 12 Dec 2026 09:15:40 -0500
+Subject: [PATCH] android: load modules from the flat jniLibs layout
+
+dt_module_dir() returns where the modules of one kind live. Normally that is
+<moduledir><subdir> with files lib<name>.so, as before. On Android, when that directory
+does not exist, every module is taken from <moduledir> itself (the app's native library
+dir, which the engine passes as --moduledir) and only files with the kind's prefix count:
+libdtiop_<op>.so, libdtformat_<name>.so, libdtstorage_<name>.so (libdtlib_, libdtview_
+reserved). The prefix is stripped, so the op / plugin name is the same as on the desktop.
+The iop, lighttable/views and imageio format/storage loaders all go through it.
+---
+ src/common/module.c          | 59 ++++++++++++++++++++++++++++++------
+ src/common/module.h          |  7 +++++
+ src/imageio/imageio_module.c | 43 ++++++++++++++++----------
+ 3 files changed, 84 insertions(+), 25 deletions(-)
+
+diff --git a/src/common/module.c b/src/common/module.c
+index 1f98985..969900c 100644
+--- a/src/common/module.c
++++ b/src/common/module.c
+@@ -24,6 +24,41 @@
+ #include "common/file_location.h"
+ #include "common/module.h"
+ 
++#ifdef __ANDROID__
++static const char *_flat_prefix(const char *subdir)
++{
++  static const struct { const char *subdir, *prefix; } kinds[] = {
++    { "/plugins", "libdtiop_" },
++    { "/plugins/imageio/format", "libdtformat_" },
++    { "/plugins/imageio/storage", "libdtstorage_" },
++    { "/plugins/lighttable", "libdtlib_" },
++    { "/views", "libdtview_" },
++  };
++  for(size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); k++)
++    if(!strcmp(subdir, kinds[k].subdir)) return kinds[k].prefix;
++  return NULL;
++}
++#endif
++
++gchar *dt_module_dir(const char *subdir, const char **prefix)
++{
++  char plugindir[PATH_MAX] = { 0 };
++  dt_loc_get_plugindir(plugindir, sizeof(plugindir));
++  gchar *dir = g_strconcat(plugindir, subdir, NULL);
++  *prefix = SHARED_MODULE_PREFIX;
++#ifdef __ANDROID__
++  // the usual tree (an extracted module dir) wins; otherwise the flat jniLibs layout
++  const char *flat = _flat_prefix(subdir);
++  if(flat && !g_file_test(dir, G_FILE_TEST_IS_DIR))
++  {
++    g_free(dir);
++    dir = g_strdup(plugindir);
++    *prefix = flat;
++  }
++#endif
++  return dir;
++}
++
+ GList *dt_module_load_modules(const char *subdir,
+                               const size_t module_size,
+                               int (*load_module_so)(void *module,
+@@ -33,24 +68,29 @@ GList *dt_module_load_modules(const char *subdir,
+                               gint (*sort_modules)(gconstpointer a, gconstpointer b))
+ {
+   GList *plugin_list = NULL;
+-  char plugindir[PATH_MAX] = { 0 };
+   const gchar *dir_name;
+-  dt_loc_get_plugindir(plugindir, sizeof(plugindir));
+-  g_strlcat(plugindir, subdir, sizeof(plugindir));
++  const char *prefix = NULL;
++  gchar *plugindir = dt_module_dir(subdir, &prefix);
+   GDir *dir = g_dir_open(plugindir, 0, NULL);
+-  if(!dir) return NULL;
+-  const int name_offset = strlen(SHARED_MODULE_PREFIX),
+-            name_end = strlen(SHARED_MODULE_PREFIX) + strlen(SHARED_MODULE_SUFFIX);
++  if(!dir)
++  {
++    g_free(plugindir);
++    return NULL;
++  }
++  const int name_offset = strlen(prefix),
++            name_end = strlen(prefix) + strlen(SHARED_MODULE_SUFFIX);
+   while((dir_name = g_dir_read_name(dir)))
+   {
+-    // get lib*.so
+-    if(!g_str_has_prefix(dir_name, SHARED_MODULE_PREFIX))
++    // get lib*.so (on Android's flat layout: lib<kind prefix>*.so)
++    if(!g_str_has_prefix(dir_name, prefix))
+       continue;
+     if(!g_str_has_suffix(dir_name, SHARED_MODULE_SUFFIX))
+       continue;
++    if(strlen(dir_name) <= name_end)
++      continue;
+     char *plugin_name = g_strndup(dir_name + name_offset, strlen(dir_name) - name_end);
+     void *module = calloc(1, module_size);
+-    gchar *libname = g_module_build_path(plugindir, plugin_name);
++    gchar *libname = g_build_filename(plugindir, dir_name, NULL);
+     const int res = load_module_so(module, libname, plugin_name);
+     g_free(libname);
+     g_free(plugin_name);
+@@ -65,6 +105,7 @@ GList *dt_module_load_modules(const char *subdir,
+       init_module(module);
+   }
+   g_dir_close(dir);
++  g_free(plugindir);
+ 
+   if(sort_modules)
+     plugin_list = g_list_sort(plugin_list, sort_modules);
+diff --git a/src/common/module.h b/src/common/module.h
+index 2bb925c..d50c851 100644
+--- a/src/common/module.h
++++ b/src/common/module.h
+@@ -20,6 +20,13 @@
+ 
+ #include <glib.h>
+ 
++/* The directory holding the modules of one kind (subdir "/plugins", "/plugins/imageio/format",
++   "/plugins/imageio/storage", "/plugins/lighttable", "/views") and the file name prefix that
++   marks them. Normally <plugindir><subdir> with files lib<name>.so. On Android, when that
++   directory does not exist, every module sits flat in <plugindir> (the app's native library
++   dir) as lib<kind prefix><name>.so, e.g. libdtiop_exposure.so. Free the result with g_free(). */
++gchar *dt_module_dir(const char *subdir, const char **prefix);
++
+ GList *dt_module_load_modules(const char *subdir,
+                               const size_t module_size,
+                               int (*load_module_so)(void *module,
+diff --git a/src/imageio/imageio_module.c b/src/imageio/imageio_module.c
+index d4eecc0..f32f50e 100644
+--- a/src/imageio/imageio_module.c
++++ b/src/imageio/imageio_module.c
+@@ -18,6 +18,7 @@
+ 
+ #include "common/darktable.h"
+ #include "common/file_location.h"
++#include "common/module.h"
+ #include "control/conf.h"
+ #include "control/control.h"
+ #include "control/signal.h"
+@@ -142,27 +143,31 @@ static int dt_imageio_load_modules_format(dt_imageio_t *iio)
+   iio->plugins_format = NULL;
+   GList *res = NULL;
+ 
+-  char plugindir[PATH_MAX] = { 0 }, plugin_name[256];
++  char plugin_name[256];
+   const gchar *d_name;
+ 
+-  dt_loc_get_plugindir(plugindir, sizeof(plugindir));
+-  g_strlcat(plugindir, "/plugins/imageio/format", sizeof(plugindir));
++  const char *prefix = NULL;
++  gchar *plugindir = dt_module_dir("/plugins/imageio/format", &prefix);
+ 
+   GDir *dir = g_dir_open(plugindir, 0, NULL);
+ 
+-  if(!dir) return 1;
++  if(!dir)
++  {
++    g_free(plugindir);
++    return 1;
++  }
+ 
+-  const int name_offset = strlen(SHARED_MODULE_PREFIX);
+-  const int name_end = strlen(SHARED_MODULE_PREFIX) + strlen(SHARED_MODULE_SUFFIX);
++  const int name_offset = strlen(prefix);
++  const int name_end = strlen(prefix) + strlen(SHARED_MODULE_SUFFIX);
+ 
+   while((d_name = g_dir_read_name(dir)))
+   {
+     // get lib*.so
+-    if(!g_str_has_prefix(d_name, SHARED_MODULE_PREFIX)) continue;
++    if(!g_str_has_prefix(d_name, prefix)) continue;
+     if(!g_str_has_suffix(d_name, SHARED_MODULE_SUFFIX)) continue;
+     g_strlcpy(plugin_name, d_name + name_offset, strlen(d_name) - name_end + 1);
+     dt_imageio_module_format_t *module = calloc(1, sizeof(dt_imageio_module_format_t));
+-    gchar *libname = g_module_build_path(plugindir, (const gchar *)plugin_name);
++    gchar *libname = g_build_filename(plugindir, d_name, NULL);
+     if(dt_imageio_load_module_format(module, libname, plugin_name))
+     {
+       g_free(libname);
+@@ -181,6 +186,7 @@ static int dt_imageio_load_modules_format(dt_imageio_t *iio)
+     res = g_list_insert_sorted(res, module, dt_imageio_sort_modules_format);
+   }
+   g_dir_close(dir);
++  g_free(plugindir);
+   iio->plugins_format = res;
+ 
+   return 0;
+@@ -262,22 +268,26 @@ static int dt_imageio_load_modules_storage(dt_imageio_t *iio)
+ {
+   iio->plugins_storage = NULL;
+   dt_imageio_module_storage_t *module;
+-  char plugindir[PATH_MAX] = { 0 }, plugin_name[256];
++  char plugin_name[256];
+   const gchar *d_name;
+-  dt_loc_get_plugindir(plugindir, sizeof(plugindir));
+-  g_strlcat(plugindir, "/plugins/imageio/storage", sizeof(plugindir));
++  const char *prefix = NULL;
++  gchar *plugindir = dt_module_dir("/plugins/imageio/storage", &prefix);
+   GDir *dir = g_dir_open(plugindir, 0, NULL);
+-  if(!dir) return 1;
+-  const int name_offset = strlen(SHARED_MODULE_PREFIX),
+-            name_end = strlen(SHARED_MODULE_PREFIX) + strlen(SHARED_MODULE_SUFFIX);
++  if(!dir)
++  {
++    g_free(plugindir);
++    return 1;
++  }
++  const int name_offset = strlen(prefix),
++            name_end = strlen(prefix) + strlen(SHARED_MODULE_SUFFIX);
+   while((d_name = g_dir_read_name(dir)))
+   {
+     // get lib*.so
+-    if(!g_str_has_prefix(d_name, SHARED_MODULE_PREFIX)) continue;
++    if(!g_str_has_prefix(d_name, prefix)) continue;
+     if(!g_str_has_suffix(d_name, SHARED_MODULE_SUFFIX)) continue;
+     g_strlcpy(plugin_name, d_name + name_offset, strlen(d_name) - name_end + 1);
+     module = calloc(1, sizeof(dt_imageio_module_storage_t));
+-    gchar *libname = g_module_build_path(plugindir, (const gchar *)plugin_name);
++    gchar *libname = g_build_filename(plugindir, d_name, NULL);
+     if(dt_imageio_load_module_storage(module, libname, plugin_name))
+     {
+       g_free(libname);
+@@ -291,6 +301,7 @@ static int dt_imageio_load_modules_storage(dt_imageio_t *iio)
+     dt_imageio_insert_storage(module);
+   }
+   g_dir_close(dir);
++  g_free(plugindir);
+   return 0;
+ }
+ 

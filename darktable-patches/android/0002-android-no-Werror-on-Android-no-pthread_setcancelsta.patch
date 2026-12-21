@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: android-native <an@localhost>
+Date: Sat, 12 Dec 2026 08:55:11 -0500
+Subject: [PATCH] android: no -Werror on Android, no pthread_setcancelstate
+ (bionic)
+
+---
+ src/CMakeLists.txt | 3 ++-
+ src/control/jobs.c | 4 ++++
+ 2 files changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 5b5ca90..68ef775 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -1057,7 +1057,8 @@ find_package(Pugixml 1.5 REQUIRED)
+ include_directories(SYSTEM ${Pugixml_INCLUDE_DIRS})
+ list(APPEND LIBS ${Pugixml_LIBRARIES})
+ 
+-if(NOT SOURCE_PACKAGE)
++# not on Android: the NDK clang and bionic deprecations warn where the desktop toolchains do not
++if(NOT SOURCE_PACKAGE AND NOT ANDROID)
+   add_definitions(-Werror -Wfatal-errors )
+ endif()
+ 
+diff --git a/src/control/jobs.c b/src/control/jobs.c
+index 44a5373..a5d506b 100644
+--- a/src/control/jobs.c
++++ b/src/control/jobs.c
+@@ -519,13 +519,17 @@ static void *_control_work_res(void *ptr)
+     if(_control_run_job_res(s, threadid_res))
+     {
+       // wait for a new job.
++#ifndef __ANDROID__ // bionic has no pthread cancellation
+       int old;
+       pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &old);
++#endif
+       dt_pthread_mutex_lock(&s->cond_mutex);
+       dt_pthread_cond_wait(&s->cond, &s->cond_mutex);
+       dt_pthread_mutex_unlock(&s->cond_mutex);
++#ifndef __ANDROID__
+       int tmp;
+       pthread_setcancelstate(old, &tmp);
++#endif
+     }
+   }
+   return NULL;

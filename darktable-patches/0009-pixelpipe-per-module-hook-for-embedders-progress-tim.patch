@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dtandroid <dtandroid@localhost>
+Date: Mon, 14 Dec 2026 09:22:23 -0500
+Subject: [PATCH 09/23] pixelpipe: per module hook for embedders (progress,
+ timing, cancel)
+
+---
+ src/develop/pixelpipe_hb.c   |  6 ++++++
+ src/develop/pixelpipe_hook.h | 25 +++++++++++++++++++++++++
+ 2 files changed, 31 insertions(+)
+ create mode 100644 src/develop/pixelpipe_hook.h
+
+diff --git a/src/develop/pixelpipe_hb.c b/src/develop/pixelpipe_hb.c
+index df32b5c526..cdf5749f3b 100644
+--- a/src/develop/pixelpipe_hb.c
++++ b/src/develop/pixelpipe_hb.c
+@@ -39,6 +39,9 @@
+ #include "imageio/imageio_rawspeed.h" // for dt_rawspeed_crop_dcraw_filters
+ 
+ #include <assert.h>
++#include "develop/pixelpipe_hook.h"
++
++dt_dev_pixelpipe_hook_t dt_dev_pixelpipe_hook = NULL;
+ #include <stdint.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -2610,6 +2613,7 @@ static gboolean _dev_pixelpipe_process_rec(dt_dev_pixelpipe_t *pipe,
+       Before actually processing a module we can use a simplified test for a
+       shutdown request ensuring input cl_mem is released.
+   */
++  if(dt_dev_pixelpipe_hook) dt_dev_pixelpipe_hook(pipe, module, 0);
+   if(_pipe_has_shutdown(pipe))
+   {
+     dt_print_pipe(DT_DEBUG_PIPE, "pipe has shutdown",
+@@ -3577,6 +3581,8 @@ static gboolean _dev_pixelpipe_process_rec(dt_dev_pixelpipe_t *pipe,
+           ? "GPU"
+           : pixelpipe_flow & PIXELPIPE_FLOW_BLENDED_ON_CPU ? "CPU" : "");
+ 
++  if(dt_dev_pixelpipe_hook) dt_dev_pixelpipe_hook(pipe, module, 1);
++
+   // in case we get this buffer from the cache in the future, cache some stuff:
+   **out_format = piece->dsc_out = pipe->dsc;
+ 
+diff --git a/src/develop/pixelpipe_hook.h b/src/develop/pixelpipe_hook.h
+new file mode 100644
+index 0000000000..8a07903d27
+--- /dev/null
++++ b/src/develop/pixelpipe_hook.h
+@@ -0,0 +1,25 @@
++/*
++    This file is part of darktable,
++    Copyright (C) 2026 darktable developers.
++
++    darktable is free software: you can redistribute it and/or modify
++    it under the terms of the GNU General Public License as published by
++    the Free Software Foundation, either version 3 of the License, or
++    (at your option) any later version.
++*/
++
++#pragma once
++
++struct dt_dev_pixelpipe_t;
++struct dt_iop_module_t;
++
++/* Optional observer for embedders (the dtandroid engine): progress, timing and cancel.
++   Called on the thread that runs the pipe, for every module that is actually processed
++   (cache hits are not reported): phase 0 right before the module runs, phase 1 right
++   after it finished. A hook may call dt_dev_pixelpipe_set_shutdown() on the pipe; the
++   pipe then stops before the next module. Kept out of pixelpipe_hb.h on purpose, so
++   setting it does not change any struct the iop plugins are built against. */
++typedef void (*dt_dev_pixelpipe_hook_t)(struct dt_dev_pixelpipe_t *pipe,
++                                        struct dt_iop_module_t *module,
++                                        int phase);
++extern dt_dev_pixelpipe_hook_t dt_dev_pixelpipe_hook;

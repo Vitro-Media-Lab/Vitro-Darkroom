@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dtandroid <dt@localhost>
+Date: Mon, 14 Dec 2026 21:30:50 -0500
+Subject: [PATCH 15/23] ashift: automatic cropping for embedders without a GUI
+ (dt_iop_ashift_autocrop)
+
+---
+ src/iop/ashift.c | 103 +++++++++++++++++++++++++++++++----------------
+ 1 file changed, 69 insertions(+), 34 deletions(-)
+
+diff --git a/src/iop/ashift.c b/src/iop/ashift.c
+index 9d41ed8142..359b886682 100644
+--- a/src/iop/ashift.c
++++ b/src/iop/ashift.c
+@@ -2699,28 +2699,11 @@ static double crop_fitness(double *params, void *data)
+ // center coordinates (and optionally the aspect angle) that delivers
+ // the largest overall crop area.
+ 
+-static void do_crop(dt_iop_module_t *self, dt_iop_ashift_params_t *p)
++/* the crop fitting of do_crop() without GUI state: margins of the largest (or same aspect)
++   rectangle inside the corrected image of width x height; FALSE if the fit failed */
++static gboolean _fit_crop_margins(const dt_iop_ashift_params_t *p, const int width, const int height,
++                                  float *cl, float *cr, float *ct, float *cb)
+ {
+-  dt_iop_ashift_gui_data_t *g = self->gui_data;
+-
+-  const dt_iop_ashift_bufgeom_t b = _get_buf_geometry(self);
+-
+-  // if sizes are not ready (module disabled), just ignore this
+-  if(b.width == 0 || b.height == 0) return;
+-
+-  // skip if fitting is still running
+-  if(g->fitting) return;
+-
+-  // reset fit margins if auto-cropping is off
+-  if(p->cropmode == ASHIFT_CROP_OFF)
+-  {
+-    _clear_shadow_crop_box(g);
+-    _commit_crop_box(p, g);
+-    return;
+-  }
+-
+-  g->fitting = 1;
+-
+   double params[3];
+   int pcount;
+ 
+@@ -2738,8 +2721,8 @@ static void do_crop(dt_iop_module_t *self, dt_iop_ashift_params_t *p)
+ 
+   // prepare structure of constant parameters
+   dt_iop_ashift_cropfit_params_t DT_ALIGNED_ARRAY cropfit;
+-  cropfit.width = b.width;
+-  cropfit.height = b.height;
++  cropfit.width = width;
++  cropfit.height = height;
+   _homography((float *)cropfit.homograph, rotation, lensshift_v, lensshift_h,
+               shear, f_length_kb,
+               orthocorr, aspect, cropfit.width, cropfit.height, ASHIFT_HOMOGRAPH_FORWARD);
+@@ -2807,7 +2790,7 @@ static void do_crop(dt_iop_module_t *self, dt_iop_ashift_params_t *p)
+                            NMS_CROP_EPSILON, NMS_CROP_SCALE, NMS_CROP_ITERATIONS,
+                            crop_constraint, (void*)&cropfit);
+   // in case the fit did not converge -> failed
+-  if(iter >= NMS_CROP_ITERATIONS) goto failed;
++  if(iter >= NMS_CROP_ITERATIONS) return FALSE;
+ 
+   // the fit did converge -> get clipping margins out of params:
+   cropfit.x = dt_isnan(cropfit.x) ? params[0] : cropfit.x;
+@@ -2818,7 +2801,7 @@ static void do_crop(dt_iop_module_t *self, dt_iop_ashift_params_t *p)
+   const float A = fabs(crop_fitness(params, (void*)&cropfit));
+ 
+   // unlikely to happen but we need to catch this case
+-  if(A == 0.0f) goto failed;
++  if(A == 0.0f) return FALSE;
+ 
+   // we need the half diagonal of that rectangle (this is in output
+   // image dimensions); no need to check for division by zero here as
+@@ -2835,21 +2818,73 @@ static void do_crop(dt_iop_module_t *self, dt_iop_ashift_params_t *p)
+   P[1] /= P[2];
+ 
+   // calculate clipping margins relative to output image dimensions
+-  g->cl = CLAMP((P[0] - d * cosf(cropfit.alpha)) / owd, 0.0f, 1.0f);
+-  g->cr = CLAMP((P[0] + d * cosf(cropfit.alpha)) / owd, 0.0f, 1.0f);
+-  g->ct = CLAMP((P[1] - d * sinf(cropfit.alpha)) / oht, 0.0f, 1.0f);
+-  g->cb = CLAMP((P[1] + d * sinf(cropfit.alpha)) / oht, 0.0f, 1.0f);
++  *cl = CLAMP((P[0] - d * cosf(cropfit.alpha)) / owd, 0.0f, 1.0f);
++  *cr = CLAMP((P[0] + d * cosf(cropfit.alpha)) / owd, 0.0f, 1.0f);
++  *ct = CLAMP((P[1] - d * sinf(cropfit.alpha)) / oht, 0.0f, 1.0f);
++  *cb = CLAMP((P[1] + d * sinf(cropfit.alpha)) / oht, 0.0f, 1.0f);
++
++  return *cr - *cl > 0.0f && *cb - *ct > 0.0f;
++}
++
++/* for embedders without a GUI (dtandroid): darktable's automatic cropping for params p
++   (a dt_iop_ashift_params_t) at an input image of width x height. Writes cl, cr, ct, cb;
++   on failure resets them and turns cropmode off, as darkroom does. Returns TRUE on success. */
++__attribute__((visibility("default")))
++int dt_iop_ashift_autocrop(void *params, const int width, const int height);
++__attribute__((visibility("default")))
++int dt_iop_ashift_autocrop(void *params, const int width, const int height)
++{
++  dt_iop_ashift_params_t *p = params;
++  if(width <= 0 || height <= 0) return FALSE;
++  if(p->cropmode == ASHIFT_CROP_OFF)
++  {
++    p->cl = 0.0f; p->cr = 1.0f; p->ct = 0.0f; p->cb = 1.0f;
++    return TRUE;
++  }
++  float cl, cr, ct, cb;
++  if(!_fit_crop_margins(p, width, height, &cl, &cr, &ct, &cb))
++  {
++    p->cl = 0.0f; p->cr = 1.0f; p->ct = 0.0f; p->cb = 1.0f;
++    p->cropmode = ASHIFT_CROP_OFF;
++    return FALSE;
++  }
++  p->cl = cl; p->cr = cr; p->ct = ct; p->cb = cb;
++  return TRUE;
++}
++
++static void do_crop(dt_iop_module_t *self, dt_iop_ashift_params_t *p)
++{
++  dt_iop_ashift_gui_data_t *g = self->gui_data;
++
++  const dt_iop_ashift_bufgeom_t b = _get_buf_geometry(self);
++
++  // if sizes are not ready (module disabled), just ignore this
++  if(b.width == 0 || b.height == 0) return;
++
++  // skip if fitting is still running
++  if(g->fitting) return;
++
++  // reset fit margins if auto-cropping is off
++  if(p->cropmode == ASHIFT_CROP_OFF)
++  {
++    _clear_shadow_crop_box(g);
++    _commit_crop_box(p, g);
++    return;
++  }
++
++  g->fitting = 1;
++
++  float cl, cr, ct, cb;
++  if(!_fit_crop_margins(p, b.width, b.height, &cl, &cr, &ct, &cb)) goto failed;
++  g->cl = cl; g->cr = cr; g->ct = ct; g->cb = cb;
+ 
+   // final sanity check
+   if(g->cr - g->cl <= 0.0f || g->cb - g->ct <= 0.0f) goto failed;
+ 
+   g->fitting = 0;
+ 
+-  dt_print(DT_DEBUG_PIPE | DT_DEBUG_VERBOSE,
+-    "margins after crop fitting: iter=%d x=%.4f y=%.4f angle=%.4f"
+-    " crop area (%.4f %.4f %.4f %.4f) wd=%i ht=%i",
+-    iter, cropfit.x, cropfit.y, cropfit.alpha,
+-    g->cl, g->cr, g->ct, g->cb, cropfit.width, cropfit.height);
++  dt_print(DT_DEBUG_PIPE | DT_DEBUG_VERBOSE, "margins after crop fitting: crop area (%.4f %.4f %.4f %.4f)",
++           g->cl, g->cr, g->ct, g->cb);
+   dt_control_queue_redraw_center();
+   return;
+ 

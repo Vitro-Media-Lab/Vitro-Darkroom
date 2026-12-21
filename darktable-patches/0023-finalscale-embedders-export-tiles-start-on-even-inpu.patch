@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 15:00:08 -0500
+Subject: [PATCH 23/23] finalscale: embedders' export tiles start on even input
+ pixels
+
+---
+ src/iop/finalscale.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/src/iop/finalscale.c b/src/iop/finalscale.c
+index a5a70faf92..d0782fd636 100644
+--- a/src/iop/finalscale.c
++++ b/src/iop/finalscale.c
+@@ -140,6 +140,18 @@ void modify_roi_in(dt_iop_module_t *self,
+   // at the image border no overlap makes up for it
+   if(_is_tile(piece))
+   {
++    /* an embedder's export tile: start the input on an even row and column. The modules before
++       this one run at full resolution on this region, and a region that starts on an odd column
++       of a Bayer sensor does not come out the same as the untiled image (measured: a whole tile
++       column differs). The resampler takes the tile's position from both rois, so any start at or
++       before the first needed pixel is fine. */
++    if(dt_imageio_export_tile_pipe && dt_imageio_export_tile_pipe == (const void *)piece->pipe)
++    {
++      roi_in->width += roi_in->x & 1;
++      roi_in->height += roi_in->y & 1;
++      roi_in->x &= ~1;
++      roi_in->y &= ~1;
++    }
+     const int x_end = ceilf((roi_out->x + roi_out->width) / roi_out->scale);
+     const int y_end = ceilf((roi_out->y + roi_out->height) / roi_out->scale);
+     roi_in->width = MAX(roi_in->width,

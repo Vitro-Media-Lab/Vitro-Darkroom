@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.16)
+project(dtvk_opencl C)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+find_package(Vulkan REQUIRED)
+find_package(Threads REQUIRED)
+
+add_library(dtvk_opencl STATIC src/dtvk_opencl.c src/dtvk_reflect.c)
+target_include_directories(dtvk_opencl PUBLIC src)
+target_link_libraries(dtvk_opencl PUBLIC Vulkan::Vulkan Threads::Threads)
+target_compile_options(dtvk_opencl PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+# reflection dump tool (no Vulkan needed at runtime)
+add_executable(dtvk_reflect_dump test/reflect_dump.c src/dtvk_reflect.c)
+target_include_directories(dtvk_reflect_dump PRIVATE src)
+
+set(DT_KERNELS "/home/claude/darktable/data/kernels" CACHE PATH "darktable data/kernels (host reference uses grain.h)")
+enable_testing()
+add_executable(test_spektrafilm test/test_spektrafilm.c)
+target_link_libraries(test_spektrafilm PRIVATE dtvk_opencl m)
+target_include_directories(test_spektrafilm PRIVATE ${DT_KERNELS})
+# host reference must match spektrafilm's host build: no contraction, no fast math
+target_compile_options(test_spektrafilm PRIVATE -fno-fast-math -ffp-contract=off)
+target_compile_definitions(test_spektrafilm PRIVATE SPV_DIR="${CMAKE_SOURCE_DIR}/test/spv")
+add_test(NAME spektrafilm COMMAND test_spektrafilm)
+
+add_executable(test_basic test/test_basic.c)
+target_link_libraries(test_basic PRIVATE dtvk_opencl m)
+target_compile_options(test_basic PRIVATE -fno-fast-math -ffp-contract=off)
+target_compile_definitions(test_basic PRIVATE SPV_DIR="${CMAKE_SOURCE_DIR}/test/spv")
+add_test(NAME basic COMMAND test_basic)

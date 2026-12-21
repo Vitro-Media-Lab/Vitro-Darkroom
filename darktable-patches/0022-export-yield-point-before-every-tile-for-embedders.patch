@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 14:05:03 -0500
+Subject: [PATCH 22/23] export: yield point before every tile for embedders
+
+---
+ src/imageio/imageio.c        | 3 +++
+ src/imageio/imageio_common.h | 2 ++
+ 2 files changed, 5 insertions(+)
+
+diff --git a/src/imageio/imageio.c b/src/imageio/imageio.c
+index 2acacd239a..597940983c 100644
+--- a/src/imageio/imageio.c
++++ b/src/imageio/imageio.c
+@@ -1213,6 +1213,7 @@ typedef struct _export_tiles_t
+ 
+ dt_imageio_export_row_fn dt_imageio_export_row_source = NULL;
+ int dt_imageio_export_tile_max = 0;
++void (*dt_imageio_export_tile_yield)(void) = NULL;
+ void *dt_imageio_export_row_ctx = NULL;
+ 
+ /* render tile row j into dst, whose first row is output row row0 */
+@@ -1220,6 +1221,8 @@ static gboolean _export_tile_row(_export_tiles_t *t, const int j, uint8_t *dst,
+ {
+   for(int i = 0; i < t->nx; i++)
+   {
++    // embedders: a point where the export holds nothing and other work may go first
++    if(dt_imageio_export_tile_yield) dt_imageio_export_tile_yield();
+     dt_imageio_export_tile = j * t->nx + i;
+     const int cx = i * t->tw, cy = j * t->th;
+     const int cw = MIN(t->tw, t->width - cx), ch = MIN(t->th, t->height - cy);
+diff --git a/src/imageio/imageio_common.h b/src/imageio/imageio_common.h
+index 3c21a82991..5b764948cd 100644
+--- a/src/imageio/imageio_common.h
++++ b/src/imageio/imageio_common.h
+@@ -123,6 +123,8 @@ extern gboolean dt_imageio_ldr_8bit;
+ extern size_t dt_imageio_export_tile_mem;
+ /* largest tile edge of a tiled export in px, 0: no limit */
+ extern int dt_imageio_export_tile_max;
++/* called before every tile of a tiled export, when set */
++extern void (*dt_imageio_export_tile_yield)(void);
+ /* tiled exports of formats that can write as they go: while set (during write_image), the
+    format takes its 8 bit RGBA rows from here, top to bottom, instead of from its input buffer.
+    NULL from the source: the export failed or was stopped. */

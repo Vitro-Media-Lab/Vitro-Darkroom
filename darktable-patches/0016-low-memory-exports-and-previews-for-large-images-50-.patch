@@ -1,0 +1,832 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dtandroid <dt@localhost>
+Date: Wed, 16 Dec 2026 19:14:47 -0500
+Subject: [PATCH 16/23] low memory exports and previews for large images (50 MP
+ JPEGs, full-size raws): streamed/8-bit LDR input, export tiling budget
+
+---
+ src/common/mipmap_cache.c    |  40 ++++++-
+ src/common/mipmap_cache.h    |   4 +
+ src/develop/format.c         |   3 +
+ src/develop/format.h         |   3 +
+ src/develop/imageop_math.c   | 179 +++++++++++++++++++++++++---
+ src/develop/imageop_math.h   |   5 +
+ src/develop/pixelpipe_hb.c   |  35 +++++-
+ src/imageio/imageio.c        | 223 ++++++++++++++++++++++++++++++++++-
+ src/imageio/imageio_common.h |  10 ++
+ src/imageio/imageio_jpeg.c   |  22 ++++
+ src/iop/finalscale.c         |  15 ++-
+ 11 files changed, 508 insertions(+), 31 deletions(-)
+
+diff --git a/src/common/mipmap_cache.c b/src/common/mipmap_cache.c
+index abf8b33a6a..8479d33228 100644
+--- a/src/common/mipmap_cache.c
++++ b/src/common/mipmap_cache.c
+@@ -397,6 +397,33 @@ static void _init_8(uint8_t *buf,
+ // callback for the imageio core to allocate memory.
+ // only needed for _F and _FULL buffers, as they change size
+ // with the input image. will allocate img->width*img->height*img->bpp bytes.
++/* full size buffers holding 8 bit RGBA (TYPE_UINT8, dt_imageio_ldr_8bit), by pixel pointer: a
++   pipe input or a mipmap build tells them from the float buffers (preview mip, scaled copies)
++   it may be given instead, whatever the image struct's buf_dsc currently says */
++static GHashTable *_u8_full = NULL;
++static GMutex _u8_mutex;
++
++static void _u8_full_set(const void *p, const gboolean on)
++{
++  if(!p) return;
++  g_mutex_lock(&_u8_mutex);
++  if(!_u8_full) _u8_full = g_hash_table_new(NULL, NULL);
++  if(on)
++    g_hash_table_add(_u8_full, (gpointer)p);
++  else
++    g_hash_table_remove(_u8_full, p);
++  g_mutex_unlock(&_u8_mutex);
++}
++
++gboolean dt_mipmap_cache_full_is_u8(const void *buf)
++{
++  if(!buf) return FALSE;
++  g_mutex_lock(&_u8_mutex);
++  const gboolean r = _u8_full && g_hash_table_contains(_u8_full, buf);
++  g_mutex_unlock(&_u8_mutex);
++  return r;
++}
++
+ void *dt_mipmap_cache_alloc(dt_mipmap_buffer_t *buf,
+                             const dt_image_t *img)
+ {
+@@ -415,7 +442,11 @@ void *dt_mipmap_cache_alloc(dt_mipmap_buffer_t *buf,
+   // so only check size and re-alloc if necessary:
+   if(!buf->buf || _is_static_image((void *)dsc) || (entry->data_size < buffer_size))
+   {
+-    if(!_is_static_image((void *)dsc)) dt_free_align(entry->data);
++    if(!_is_static_image((void *)dsc))
++    {
++      _u8_full_set(dsc + 1, FALSE);
++      dt_free_align(entry->data);
++    }
+ 
+     entry->data_size = 0;
+ 
+@@ -446,6 +477,7 @@ void *dt_mipmap_cache_alloc(dt_mipmap_buffer_t *buf,
+   dsc->color_space = DT_COLORSPACE_NONE;
+   dsc->flags = DT_MIPMAP_BUFFER_DSC_FLAG_GENERATE;
+   buf->buf = (uint8_t *)(dsc + 1);
++  _u8_full_set(buf->buf, img->buf_dsc.datatype == TYPE_UINT8);
+ 
+   // dt_print(DT_DEBUG_ALWAYS, "full buffer allocating img %u %d x %d = %u bytes (%p)", img->id, img->width,
+   // img->height, buffer_size, *buf);
+@@ -697,6 +729,7 @@ write_error:
+       }
+     }
+   }
++  if(!_is_static_image(entry->data)) _u8_full_set((dt_mipmap_buffer_dsc_t *)entry->data + 1, FALSE);
+   dt_free_align(entry->data);
+ }
+ 
+@@ -1468,7 +1501,10 @@ static void _init_f(dt_mipmap_buffer_t *mipmap_buf,
+     dt_print_pipe(DT_DEBUG_PIPE,
+       "mipmap clip&zoom", NULL, NULL, DT_DEVICE_NONE, &roi_in, &roi_out, "%s",
+           gamma ? "gamma corrected" : "");
+-    dt_iop_clip_and_zoom(out, (const float *)buf.buf, &roi_out, &roi_in, gamma);
++    if(dt_mipmap_cache_full_is_u8(buf.buf))
++      dt_iop_clip_and_zoom_u8(out, (const uint8_t *)buf.buf, &roi_out, &roi_in, gamma);
++    else
++      dt_iop_clip_and_zoom(out, (const float *)buf.buf, &roi_out, &roi_in, gamma);
+   }
+ 
+   dt_mipmap_cache_release(&buf);
+diff --git a/src/common/mipmap_cache.h b/src/common/mipmap_cache.h
+index d363e2c5d4..97127cf66c 100644
+--- a/src/common/mipmap_cache.h
++++ b/src/common/mipmap_cache.h
+@@ -147,6 +147,10 @@ void dt_mipmap_cache_evict(const dt_imgid_t imgid);
+ void dt_mipmap_cache_evict_at_size(const dt_imgid_t imgid, const dt_mipmap_size_t mip);
+ 
+ // a downscaled copy of the full input (like DT_MIPMAP_F, at `scale`), owned by the caller
++/** TRUE if buf is the pixel data of a full size buffer that holds 8 bit RGBA
++    (TYPE_UINT8, dt_imageio_ldr_8bit) */
++gboolean dt_mipmap_cache_full_is_u8(const void *buf);
++
+ void *dt_mipmap_cache_scaled_input(const dt_imgid_t imgid,
+                                    const float scale,
+                                    uint32_t *width,
+diff --git a/src/develop/format.c b/src/develop/format.c
+index 4e4880eea0..9872beb011 100644
+--- a/src/develop/format.c
++++ b/src/develop/format.c
+@@ -31,6 +31,9 @@ size_t dt_iop_buffer_dsc_to_bpp(const struct dt_iop_buffer_dsc_t *dsc)
+     case TYPE_UINT16:
+       bpp *= sizeof(uint16_t);
+       break;
++    case TYPE_UINT8:
++      bpp *= sizeof(uint8_t);
++      break;
+     default:
+       dt_unreachable_codepath();
+       break;
+diff --git a/src/develop/format.h b/src/develop/format.h
+index 71bd682bce..cecfdee2ea 100644
+--- a/src/develop/format.h
++++ b/src/develop/format.h
+@@ -58,6 +58,9 @@ typedef enum dt_iop_buffer_type_t {
+   TYPE_UNKNOWN,
+   TYPE_FLOAT,
+   TYPE_UINT16,
++  // 8 bit RGBA input buffer of an LDR image (dt_imageio_ldr_8bit, embedders only):
++  // never a module buffer, the pipe's base buffer converts it to TYPE_FLOAT
++  TYPE_UINT8,
+ } dt_iop_buffer_type_t;
+ 
+ typedef struct dt_iop_buffer_dsc_t
+diff --git a/src/develop/imageop_math.c b/src/develop/imageop_math.c
+index 91b101ea37..562d36e7b3 100644
+--- a/src/develop/imageop_math.c
++++ b/src/develop/imageop_math.c
+@@ -150,6 +150,140 @@ void dt_iop_clip_and_zoom_8(const uint8_t *i,
+     We don't do full RGB->linear and transformation but only use a gamma as that is fully sufficient
+     for scaling.
+ */
++/* Input rows [r0, r1) that a resample of output rows [oy0, oy1) can read: the kernel's
++   half width in input pixels plus a safety margin, clamped to the input. */
++static void _resample_input_rows(const dt_interpolation_t *itor,
++                                 const dt_iop_roi_t *const roi_out,
++                                 const int oy0,
++                                 const int oy1,
++                                 const int in_h,
++                                 int *r0,
++                                 int *r1)
++{
++  const float s = roi_out->scale;
++  const float support = ((float)itor->width + 1.0f) / fminf(s, 1.0f) + 4.0f;
++  *r0 = CLAMP((int)floorf((float)(roi_out->y + oy0) / s - support), 0, in_h);
++  *r1 = CLAMP((int)ceilf((float)(roi_out->y + oy1) / s + support) + 1, *r0, in_h);
++}
++
++/* input rows [r0, r1) as float (8 bit input / 255, as the LDR loaders do), linearized
++   with gamma 2.4 when gamma is set (same expressions as the full image path) */
++static void _clip_and_zoom_fill_rows(float *const lin,
++                                     const void *const in,
++                                     const gboolean in_u8,
++                                     const gboolean gamma,
++                                     const size_t width,
++                                     const int r0,
++                                     const int r1)
++{
++  if(r1 <= r0) return;
++  const size_t n = width * 4;
++  DT_OMP_FOR()
++  for(int r = r0; r < r1; r++)
++  {
++    float *const l = lin + (size_t)r * n;
++    if(in_u8)
++    {
++      const uint8_t *const i8 = (const uint8_t *)in + (size_t)r * n;
++      for(size_t k = 0; k < n; k++) l[k] = (float)i8[k] * (1.0f / 255.0f);
++      if(gamma)
++        for(size_t k = 0; k < n; k++)
++        {
++          const float value = fmaxf(l[k], -1e6f);
++          l[k] = copysignf(powf(fabsf(value), 2.4f), value);
++        }
++    }
++    else
++    {
++      const float *const f = (const float *)in + (size_t)r * n;
++      for(size_t k = 0; k < n; k++)
++      {
++        const float value = fmaxf(f[k], -1e6f);
++        l[k] = copysignf(powf(fabsf(value), 2.4f), value);
++      }
++    }
++  }
++}
++
++static void _clip_and_zoom_ungamma(float *const out, const size_t n)
++{
++  DT_OMP_FOR()
++  for(size_t k = 0; k < n * 4; k++)
++  {
++    const float value = fmaxf(out[k], -1e6f);
++    out[k] = copysignf(powf(fabsf(value), 1.0f / 2.4f), value);
++  }
++}
++
++#if defined(__linux__)
++#include <sys/mman.h>
++#include <unistd.h>
++/* darktable builds with _XOPEN_SOURCE=700, which hides these Linux mmap extensions */
++#ifndef MAP_ANONYMOUS
++#define MAP_ANONYMOUS 0x20
++#endif
++#ifndef MAP_NORESERVE
++#define MAP_NORESERVE 0x4000
++#endif
++#ifndef MADV_DONTNEED
++#define MADV_DONTNEED 4
++#endif
++extern int madvise(void *addr, size_t length, int advice);
++/* Resample in bands of output rows from a float copy of the input that only ever holds the
++   input rows the current band reads: the copy is a lazily committed anonymous mapping of the
++   full input size, filled band by band, and the rows no later band needs are given back with
++   MADV_DONTNEED. Every band runs dt_interpolation_resample on the same input geometry with
++   the band's output rows, so the result is the one of a single full resample (same taps,
++   same kernels), without a full size float copy of the input (800 MB for a 50 MP JPEG). */
++static gboolean _clip_and_zoom_banded(float *out,
++                                      const void *const in,
++                                      const gboolean in_u8,
++                                      const dt_iop_roi_t *const roi_out,
++                                      const dt_iop_roi_t *const roi_in,
++                                      const gboolean gamma)
++{
++  if(roi_out->x < 0 || roi_out->y < 0 || roi_out->scale <= 0.0f) return FALSE;
++  const size_t width = roi_in->width;
++  const size_t row_bytes = width * 4 * sizeof(float);
++  const size_t page = (size_t)sysconf(_SC_PAGESIZE);
++  const size_t map_bytes = (row_bytes * roi_in->height + page - 1) / page * page;
++  float *lin = mmap(NULL, map_bytes, PROT_READ | PROT_WRITE,
++                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++  if(lin == MAP_FAILED) return FALSE;
++
++  const dt_interpolation_t *itor = dt_interpolation_new(DT_INTERPOLATION_USERPREF);
++  // about 32 MB of input rows per band
++  const int in_rows = MAX(64, (int)((32u << 20) / MAX(row_bytes, 1)));
++  const int band = MAX(1, (int)(in_rows * fminf(roi_out->scale, 1.0f)));
++  int filled = 0;
++  size_t released = 0;  // bytes at the start of the mapping given back already
++  for(int oy0 = 0; oy0 < roi_out->height; oy0 += band)
++  {
++    const int oy1 = MIN(roi_out->height, oy0 + band);
++    int r0, r1;
++    _resample_input_rows(itor, roi_out, oy0, oy1, roi_in->height, &r0, &r1);
++    // whole pages below row r0 are not read again (bands move down)
++    const size_t rel_to = ((size_t)r0 * row_bytes) / page * page;
++    if(rel_to > released)
++    {
++      madvise((char *)lin + released, rel_to - released, MADV_DONTNEED);
++      released = rel_to;
++    }
++    _clip_and_zoom_fill_rows(lin, in, in_u8, gamma, width, MAX(r0, filled), r1);
++    filled = MAX(filled, r1);
++
++    dt_iop_roi_t band_out = *roi_out;
++    band_out.y = roi_out->y + oy0;
++    band_out.height = oy1 - oy0;
++    float *const o = out + (size_t)oy0 * roi_out->width * 4;
++    dt_interpolation_resample(itor, o, &band_out, lin, roi_in);
++    if(gamma) _clip_and_zoom_ungamma(o, (size_t)roi_out->width * band_out.height);
++  }
++  munmap(lin, map_bytes);
++  return TRUE;
++}
++#endif
++
+ void dt_iop_clip_and_zoom(float *out,
+                           const float *const in,
+                           const dt_iop_roi_t *const roi_out,
+@@ -157,28 +291,41 @@ void dt_iop_clip_and_zoom(float *out,
+                           const gboolean gamma)
+ {
+   const dt_interpolation_t *itor = dt_interpolation_new(DT_INTERPOLATION_USERPREF);
+-  float *linear = gamma ? dt_alloc_align_float((size_t)roi_in->width * roi_in->height * 4) : NULL;
++  if(!gamma)
++    return dt_interpolation_resample(itor, out, roi_out, in, roi_in);
++#if defined(__linux__)
++  if(_clip_and_zoom_banded(out, in, FALSE, roi_out, roi_in, gamma)) return;
++#endif
++  float *linear = dt_alloc_align_float((size_t)roi_in->width * roi_in->height * 4);
+   if(!linear)
+     return dt_interpolation_resample(itor, out, roi_out, in, roi_in);
+ 
+-  DT_OMP_SIMD(aligned(in, linear : 16))
+-  for(size_t k = 0; k < (size_t)roi_in->width * roi_in->height*4; k += 4)
+-    for_each_channel(c)
+-    {
+-      const float value = fmaxf(in[k+c], -1e6f);
+-      linear[k+c] = copysignf(powf(fabsf(value), 2.4f), value);
+-    }
+-
++  _clip_and_zoom_fill_rows(linear, in, FALSE, TRUE, roi_in->width, 0, roi_in->height);
+   dt_interpolation_resample(itor, out, roi_out, linear, roi_in);
+   dt_free_align(linear);
++  _clip_and_zoom_ungamma(out, (size_t)roi_out->width * roi_out->height);
++}
+ 
+-  DT_OMP_SIMD(aligned(out : 16))
+-  for(size_t k = 0; k < (size_t)roi_out->width * roi_out->height * 4; k += 4)
+-    for_each_channel(c)
+-    {
+-      const float value = fmaxf(out[k+c], -1e6f);
+-      out[k+c] = copysignf(powf(fabsf(value), 1.0f / 2.4f), value);
+-    }
++void dt_iop_clip_and_zoom_u8(float *out,
++                             const uint8_t *const in,
++                             const dt_iop_roi_t *const roi_out,
++                             const dt_iop_roi_t *const roi_in,
++                             const gboolean gamma)
++{
++#if defined(__linux__)
++  if(_clip_and_zoom_banded(out, in, TRUE, roi_out, roi_in, gamma)) return;
++#endif
++  const dt_interpolation_t *itor = dt_interpolation_new(DT_INTERPOLATION_USERPREF);
++  float *tmp = dt_alloc_align_float((size_t)roi_in->width * roi_in->height * 4);
++  if(!tmp)
++  {
++    memset(out, 0, sizeof(float) * 4 * roi_out->width * roi_out->height);
++    return;
++  }
++  _clip_and_zoom_fill_rows(tmp, in, TRUE, gamma, roi_in->width, 0, roi_in->height);
++  dt_interpolation_resample(itor, out, roi_out, tmp, roi_in);
++  dt_free_align(tmp);
++  if(gamma) _clip_and_zoom_ungamma(out, (size_t)roi_out->width * roi_out->height);
+ }
+ 
+ // apply clip and zoom on the image region supplied in the input buffer.
+diff --git a/src/develop/imageop_math.h b/src/develop/imageop_math.h
+index 5a44a62e16..c12db43cc2 100644
+--- a/src/develop/imageop_math.h
++++ b/src/develop/imageop_math.h
+@@ -36,6 +36,11 @@ void dt_iop_flip_and_zoom_8(const uint8_t *in, int32_t iw, int32_t ih, uint8_t *
+ void dt_iop_clip_and_zoom(float *out, const float *const in, const struct dt_iop_roi_t *const roi_out,
+                           const struct dt_iop_roi_t *const roi_in, const gboolean gamma);
+ 
++/** as dt_iop_clip_and_zoom, from an 8 bit RGBA input (TYPE_UINT8 LDR buffer): the same
++    result as dt_iop_clip_and_zoom on that input converted to float (value / 255). */
++void dt_iop_clip_and_zoom_u8(float *out, const uint8_t *const in, const struct dt_iop_roi_t *const roi_out,
++                             const struct dt_iop_roi_t *const roi_in, const gboolean gamma);
++
+ /** zoom pixel array for roi buffers. */
+ void dt_iop_clip_and_zoom_roi(float *out, const float *const in, const struct dt_iop_roi_t *const roi_out,
+                               const struct dt_iop_roi_t *const roi_in);
+diff --git a/src/develop/pixelpipe_hb.c b/src/develop/pixelpipe_hb.c
+index 206a07a13b..5e7ef3ff3a 100644
+--- a/src/develop/pixelpipe_hb.c
++++ b/src/develop/pixelpipe_hb.c
+@@ -28,6 +28,7 @@
+ #include "develop/format.h"
+ #include "develop/frame.h"
+ #include "develop/imageop_math.h"
++#include "common/mipmap_cache.h"
+ #include "develop/develop.h"
+ #include "develop/tiling.h"
+ #include "develop/masks.h"
+@@ -393,6 +394,8 @@ static void get_output_format(dt_iop_module_t *module,
+ 
+   // first input.
+   *dsc = pipe->image.buf_dsc;
++  // an 8 bit LDR input (dt_imageio_ldr_8bit) leaves the base buffer as float
++  if(dsc->datatype == TYPE_UINT8) dsc->datatype = TYPE_FLOAT;
+ 
+   if(!(dt_image_is_raw(&pipe->image)))
+   {
+@@ -413,6 +416,11 @@ void dt_dev_pixelpipe_set_input(dt_dev_pixelpipe_t *pipe,
+   pipe->iscale = iscale;
+   pipe->input = input;
+   pipe->image = dev->image_storage;
++  // only a full size buffer of an 8 bit LDR holds 8 bit data; a pipe fed from the preview mip or
++  // a scaled copy of the same image gets float
++  const gboolean u8 = dt_mipmap_cache_full_is_u8(input);
++  if(u8 || pipe->image.buf_dsc.datatype == TYPE_UINT8)
++    pipe->image.buf_dsc.datatype = u8 ? TYPE_UINT8 : TYPE_FLOAT;
+   get_output_format(NULL, pipe, NULL, &pipe->dsc);
+ }
+ 
+@@ -2438,9 +2446,12 @@ static gboolean _dev_pixelpipe_process_rec(dt_dev_pixelpipe_t *pipe,
+     dt_get_perf_times(&start);
+ 
+     const gboolean aligned_input = dt_check_aligned(pipe->input);
++    // 8 bit LDR input (dt_imageio_ldr_8bit): converted to float here, never used in place
++    const gboolean u8_input = pipe->image.buf_dsc.datatype == TYPE_UINT8;
+ 
+     // we're looking for the full buffer
+-    if(roi_out->scale == 1.0f
++    if(!u8_input
++       && roi_out->scale == 1.0f
+        && roi_out->x == 0 && roi_out->y == 0
+        && pipe->iwidth == roi_out->width
+        && pipe->iheight == roi_out->height
+@@ -2484,7 +2495,15 @@ static gboolean _dev_pixelpipe_process_rec(dt_dev_pixelpipe_t *pipe,
+         for(int row = 0; row < roi_out->height; row++)
+         {
+           uint8_t *out = (uint8_t*)*output + bpp * row * roi_out->width;
+-          if((row + in_y) < pipe->iheight)
++          if((row + in_y) < pipe->iheight && u8_input)
++          {
++            // same conversion as the LDR loaders: value / 255
++            const uint8_t *in8 = (const uint8_t *)pipe->input + (size_t)4 * (in_x + (size_t)(in_y + row) * pipe->iwidth);
++            float *outf = (float *)out;
++            for(size_t k = 0; k < cp_width / sizeof(float); k++) outf[k] = (float)in8[k] * (1.0f / 255.0f);
++            if(!wd_fit) memset(out + cp_width, 0, o_width - cp_width);
++          }
++          else if((row + in_y) < pipe->iheight)
+           {
+             memcpy(out, ((uint8_t*)pipe->input) + bpp * (in_x + (in_y + row) * pipe->iwidth), cp_width);
+             if(!wd_fit) // fill up remaining data in this line with zero
+@@ -2506,7 +2525,8 @@ static gboolean _dev_pixelpipe_process_rec(dt_dev_pixelpipe_t *pipe,
+ #ifdef HAVE_OPENCL
+         const size_t in_size = bpp * roi_in.width * roi_in.height * (gamma ? 3 : 2);
+         const size_t out_size = bpp * roi_out->width * roi_out->height * (gamma ? 2 : 1);
+-        const gboolean cl_scale_possible = ((in_size + out_size) < dt_opencl_get_device_available(pipe->devid))
++        const gboolean cl_scale_possible = !u8_input
++                                            && ((in_size + out_size) < dt_opencl_get_device_available(pipe->devid))
+                                             && roi_out->width < roi_in.width
+                                             && roi_out->height < roi_in.height;
+ #else
+@@ -2556,10 +2576,15 @@ static gboolean _dev_pixelpipe_process_rec(dt_dev_pixelpipe_t *pipe,
+             dt_opencl_release_mem_object(clout);
+           }
+ 
+-          if(!done)
++          if(!done && u8_input)
++            dt_iop_clip_and_zoom_u8(*output, (const uint8_t *)pipe->input, roi_out, &roi_in, gamma);
++          else if(!done)
+             dt_iop_clip_and_zoom(*output, pipe->input, roi_out, &roi_in, gamma);
+ #else
+-         dt_iop_clip_and_zoom(*output, pipe->input, roi_out, &roi_in, gamma);
++         if(u8_input)
++           dt_iop_clip_and_zoom_u8(*output, (const uint8_t *)pipe->input, roi_out, &roi_in, gamma);
++         else
++           dt_iop_clip_and_zoom(*output, pipe->input, roi_out, &roi_in, gamma);
+ #endif
+         }
+         else
+diff --git a/src/imageio/imageio.c b/src/imageio/imageio.c
+index 837484ce30..faae3811ec 100644
+--- a/src/imageio/imageio.c
++++ b/src/imageio/imageio.c
+@@ -29,6 +29,7 @@
+ #include "develop/blend.h"
+ #include "develop/develop.h"
+ #include "develop/imageop.h"
++#include "develop/tiling.h"
+ #include "imageio/imageio_common.h"
+ #include "imageio/imageio_module.h"
+ 
+@@ -1074,6 +1075,88 @@ dt_mipmap_size_t dt_imageio_export_input_mip = DT_MIPMAP_FULL;
+    dt_mipmap_cache_scaled_input), set only for exports at that size or smaller */
+ float dt_imageio_export_input_scale = 0.0f;
+ 
++/* see imageio_common.h */
++gboolean dt_imageio_ldr_8bit = FALSE;
++size_t dt_imageio_export_tile_mem = 0;
++int dt_imageio_export_tiles = 0, dt_imageio_export_tile = 0;
++const void *dt_imageio_export_tile_pipe = NULL;
++
++/* bytes the largest module of the pipe needs for its input and output buffers when the
++   pipe renders the output region (x, y, w, h) at scale: the regions come from the modules'
++   own modify_roi_in, walked from the end of the pipe as the pipe does */
++#define DT_EXPORT_MAX_NODES 128
++#define DT_EXPORT_TILE_MARGIN 64  // output pixels around every tile, computed and cut off
++static size_t _export_region_cost(dt_dev_pixelpipe_t *pipe,
++                                  const int x, const int y, const int w, const int h,
++                                  const double scale,
++                                  size_t *fit_need)
++{
++  dt_iop_roi_t roi_out = { x, y, w, h, scale };
++  size_t worst = 0;
++  int k = 0;
++  for(GList *n = g_list_last(pipe->nodes); n; n = g_list_previous(n))
++  {
++    dt_dev_pixelpipe_iop_t *piece = n->data;
++    dt_iop_module_t *module = piece->module;
++    if(!piece->enabled || module->iop_order == INT_MAX) continue;
++    dt_iop_roi_t roi_in = roi_out;
++    module->modify_roi_in(module, piece, &roi_out, &roi_in);
++    const size_t bin = module->input_colorspace(module, pipe, piece) == IOP_CS_RAW ? sizeof(float) : 4 * sizeof(float);
++    const size_t bout = module->output_colorspace(module, pipe, piece) == IOP_CS_RAW ? sizeof(float) : 4 * sizeof(float);
++    const size_t cost = (size_t)MAX(roi_in.width, 0) * MAX(roi_in.height, 0) * bin
++                        + (size_t)MAX(roi_out.width, 0) * MAX(roi_out.height, 0) * bout;
++    worst = MAX(worst, cost);
++    if(fit_need)
++    {
++      // what the pipe compares with the available memory to decide on module level tiling
++      // (dt_tiling_piece_fits_host_memory): the module's own buffers for this region
++      dt_develop_tiling_t tiling = { 0 };
++      module->tiling_callback(module, piece, &roi_in, &roi_out, &tiling);
++      const size_t mw = MAX(roi_in.width, roi_out.width), mh = MAX(roi_in.height, roi_out.height);
++      if(k < DT_EXPORT_MAX_NODES)
++        fit_need[k++] = (size_t)(fmaxf(tiling.factor, 1.0f) * mw * mh * MAX(bin, bout)) + tiling.overhead;
++    }
++    roi_out = roi_in;
++  }
++  return worst;
++}
++
++/* the edge of square tiles of the w x h output for a tiled export, 0 when the whole output fits
++   dt_imageio_export_tile_mem (no tiling). Costs are measured on a tile in the middle of the
++   image, where the modules' margins are largest. Preferred: the largest tile on which no module
++   needs darktable's own (module level) tiling, which inside a tile would repeat every large
++   margin (spektrafilm's halation) once more per sub-tile; when that tile would be very small,
++   the largest tile within the budget. A part of the cost does not shrink with the tile (opposed
++   highlights reads the whole raw): tiles are never smaller than 256 px. */
++static int _export_tile_size(dt_dev_pixelpipe_t *pipe, const int w, const int h, const double scale)
++{
++  const size_t budget = dt_imageio_export_tile_mem;
++  if(!budget || _export_region_cost(pipe, 0, 0, w, h, scale, NULL) <= budget) return 0;
++  const size_t avail = dt_get_available_mem();
++  // per module: the module level tiling need on a 1 px tile, the part no tile size changes
++  size_t fixed_need[DT_EXPORT_MAX_NODES] = { 0 }, need[DT_EXPORT_MAX_NODES];
++  const size_t fixed = _export_region_cost(pipe, w / 2, h / 2, 1, 1, scale, fixed_need);
++  int t = MAX(w, h), t_budget = 0, t_fit = 0;
++  while(t > 256 && !t_fit)
++  {
++    t = MAX(256, t * 7 / 8);
++    // a tile is processed with its margin
++    const int tw = MIN(t + 2 * DT_EXPORT_TILE_MARGIN, w), th = MIN(t + 2 * DT_EXPORT_TILE_MARGIN, h);
++    memset(need, 0, sizeof(need));
++    const size_t cost = _export_region_cost(pipe, (w - tw) / 2, (h - th) / 2, tw, th, scale, need);
++    if(cost > MAX(budget, fixed + fixed / 8)) continue;
++    if(!t_budget) t_budget = t;
++    gboolean fits = TRUE;
++    for(int k = 0; k < DT_EXPORT_MAX_NODES && fits; k++)
++      fits = need[k] <= MAX(avail, fixed_need[k] + fixed_need[k] / 8);
++    if(fits) t_fit = t;
++  }
++  const int tile = t_fit >= 768 ? t_fit : t_budget ? t_budget : 256;
++  dt_print(DT_DEBUG_PERF, "[dt_imageio_export] tile edge %d (within budget %d, no module tiling %d)",
++           tile, t_budget, t_fit);
++  return tile;
++}
++
+ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+                                       const char *filename,
+                                       dt_imageio_module_format_t *format,
+@@ -1392,7 +1475,120 @@ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+ 
+   dt_get_perf_times(&start);
+   const gboolean hq_process = high_quality_processing || scale > 1.0f;
+-  if(hq_process)
++
++  /* tiled export (embedders with little memory, dt_imageio_export_tile_mem): the pipe runs on
++     square tiles of the output, each with a margin that is cut off again, and each tile is
++     converted into the final 8/16 bit or float buffer. Modules get their usual margins from
++     modify_roi_in, as in a zoomed darkroom view. */
++  /* not when demosaic downscales a raw (no hq, scale < 1): it resamples every tile relative to
++     the tile's own origin, so tiles would be shifted by up to half a pixel against each other */
++  const gboolean demosaic_scales = !hq_process && scale < 1.0 && dt_image_is_raw(&dev.image_storage);
++  const int tile = (thumbnail_export || layers || demosaic_scales) ? 0
++                   : _export_tile_size(&pipe, processed_width, processed_height, scale);
++  uint8_t *tiled_out = NULL;
++  if(tile > 0)
++  {
++    const int margin = DT_EXPORT_TILE_MARGIN;
++    const int nx = (processed_width + tile - 1) / tile, ny = (processed_height + tile - 1) / tile;
++    const int tw = (processed_width + nx - 1) / nx, th = (processed_height + ny - 1) / ny;
++    const size_t px = (size_t)processed_width * processed_height;
++    const size_t obpp = bpp == 8 ? 4 : bpp == 16 ? 4 * sizeof(uint16_t) : 4 * sizeof(float);
++    tiled_out = dt_alloc_aligned(px * obpp);
++    if(!tiled_out)
++    {
++      dt_print(DT_DEBUG_ALWAYS, "[dt_imageio_export_with_flags] error allocating the output buffer");
++      goto error;
++    }
++    dt_print(DT_DEBUG_PERF,
++             "[dt_imageio_export] %ix%i in %ix%i tiles of %ix%i (margin %i)",
++             processed_width, processed_height, nx, ny, tw, th, margin);
++    dt_dev_pixelpipe_iop_t *finalscale = NULL;
++    if(!hq_process)
++      for(const GList *nodes = g_list_last(pipe.nodes); nodes; nodes = g_list_previous(nodes))
++      {
++        dt_dev_pixelpipe_iop_t *node = nodes->data;
++        if(dt_iop_module_is_finalscale(node->module))
++        {
++          finalscale = node;
++          break;
++        }
++      }
++    if(finalscale) finalscale->enabled = FALSE;
++    dt_imageio_export_tiles = nx * ny;
++    dt_imageio_export_tile_pipe = &pipe;
++    gboolean failed = FALSE;
++    for(int j = 0; j < ny && !failed; j++)
++      for(int i = 0; i < nx && !failed; i++)
++      {
++        dt_imageio_export_tile = j * nx + i;
++        const int cx = i * tw, cy = j * th;
++        const int cw = MIN(tw, processed_width - cx), ch = MIN(th, processed_height - cy);
++        if(cw <= 0 || ch <= 0) continue;
++        const int x0 = MAX(0, cx - margin), y0 = MAX(0, cy - margin);
++        const int x1 = MIN(processed_width, cx + cw + margin), y1 = MIN(processed_height, cy + ch + margin);
++        const int w = x1 - x0, h = y1 - y0;
++        const gboolean perr = dt_dev_pixelpipe_process_no_gamma(&pipe, &dev, x0, y0, w, h, scale);
++        if(perr || !pipe.backbuf || pipe.backbuf_width != w || pipe.backbuf_height != h
++           || dt_atomic_get_int(&pipe.shutdown) > DT_DEV_PIXELPIPE_PROCESSING)
++        {
++          dt_print(DT_DEBUG_ALWAYS, "[dt_imageio_export] tile %d,%d %dx%d failed: err %d backbuf %p %dx%d shutdown %d",
++                   x0, y0, w, h, perr, pipe.backbuf, pipe.backbuf_width, pipe.backbuf_height,
++                   dt_atomic_get_int(&pipe.shutdown));
++          failed = TRUE;
++          break;
++        }
++        const float *const in = (const float *)pipe.backbuf;
++        DT_OMP_FOR()
++        for(int y = 0; y < ch; y++)
++        {
++          const float *row = in + 4 * ((size_t)(cy - y0 + y) * w + (cx - x0));
++          const size_t o = (size_t)(cy + y) * processed_width + cx;
++          if(bpp == 8)
++            dt_display_to_8bit_pixels(row, tiled_out + 4 * o, cw, display_byteorder);
++          else if(bpp == 16)
++          {
++            uint16_t *out16 = (uint16_t *)tiled_out + 4 * o;
++            for(int x = 0; x < cw; x++)
++            {
++              for(int c = 0; c < 3; c++)
++                out16[4 * x + c] = roundf(CLAMP(row[4 * x + c] * 0xffff, 0, 0xffff));
++              out16[4 * x + 3] = 0;
++            }
++          }
++          else
++            memcpy((float *)tiled_out + 4 * o, row, sizeof(float) * 4 * cw);
++        }
++      }
++    if(finalscale) finalscale->enabled = TRUE;
++    dt_imageio_export_tiles = dt_imageio_export_tile = 0;
++    dt_imageio_export_tile_pipe = NULL;
++    if(failed)
++    {
++      dt_print(DT_DEBUG_ALWAYS, "[dt_imageio_export_with_flags] tiled export failed or was stopped");
++      dt_free_align(tiled_out);
++      goto error;
++    }
++    /* the format module writes from tiled_out alone: give the pipe's buffers and the full
++       input back first (the JPEG writer's optimized coding alone buffers 300 MB of
++       coefficients for a 50 MP image) */
++    dt_pthread_mutex_lock(&pipe.backbuf_mutex);
++    for(int k = 0; k < pipe.cache.entries; k++)
++    {
++      dt_free_align(pipe.cache.data[k]);
++      pipe.cache.data[k] = NULL;
++      pipe.cache.size[k] = 0;
++      pipe.cache.hash[k] = DT_INVALID_HASH;
++    }
++    pipe.cache.allmem = 0;
++    pipe.backbuf = NULL;
++    dt_pthread_mutex_unlock(&pipe.backbuf_mutex);
++    if(!scaled_input && dt_imageio_export_input_mip == DT_MIPMAP_FULL)
++    {
++      dt_mipmap_cache_release(&buf);
++      dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);
++    }
++  }
++  else if(hq_process)
+   {
+     /*
+      * if high quality processing was requested, downsampling will be done
+@@ -1435,7 +1631,7 @@ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+                   ? "[dev_process_thumbnail] pixel pipeline processing"
+                   : "[dev_process_export] pixel pipeline processing");
+ 
+-  uint8_t *outbuf = pipe.backbuf;
++  uint8_t *outbuf = tiled_out ? tiled_out : pipe.backbuf;
+   if(outbuf == NULL)
+   {
+     dt_print(DT_DEBUG_IMAGEIO,
+@@ -1444,8 +1640,12 @@ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+   }
+ 
+   // downconversion to low-precision formats:
+-  uint8_t *buf8 = NULL;
+-  if(bpp == 8)
++  uint8_t *buf8 = tiled_out;  // freed after writing
++  if(tiled_out)
++  {
++    // converted tile by tile already
++  }
++  else if(bpp == 8)
+   {
+     // into a buffer of its own: in place, a pixel's bytes land on the floats
+     // of an earlier pixel, which another thread may not have read yet
+@@ -1524,9 +1724,22 @@ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+     const int length = dt_exif_read_blob(&exif_profile, pathname, imgid, sRGB,
+                                          processed_width, processed_height, FALSE);
+ 
++    /* tiled export to TIFF: the EXIF goes in after the output buffer is freed, with the call
++       tiff.c makes itself (exiv2 rewrites the whole file in memory: 300 MB for a 50 MP TIFF16,
++       on top of the 400 MB buffer otherwise) */
++    const gboolean late_exif = tiled_out && exif_profile
++                               && !strcmp(format->mime(format_params), "image/tiff");
+     res = (format->write_image(format_params, filename, outbuf, icc_type,
+-                              icc_filename, exif_profile, length, imgid,
++                              icc_filename, late_exif ? NULL : exif_profile,
++                              late_exif ? 0 : length, imgid,
+                               num, total, &pipe, export_masks)) != 0;
++    if(late_exif && !res)
++    {
++      dt_free_align(buf8);
++      buf8 = NULL;
++      const int compressed = dt_conf_get_int("plugins/imageio/format/tiff/compress") > 0;
++      res = dt_exif_write_blob(exif_profile, length, filename, compressed) != 1;
++    }
+ 
+     free(exif_profile);
+   }
+diff --git a/src/imageio/imageio_common.h b/src/imageio/imageio_common.h
+index dfc1d2d955..d9c29a2dd4 100644
+--- a/src/imageio/imageio_common.h
++++ b/src/imageio/imageio_common.h
+@@ -115,6 +115,16 @@ gboolean dt_imageio_export(const dt_imgid_t imgid,
+ extern dt_mipmap_size_t dt_imageio_export_input_mip;
+ /* > 0: export from a downscaled copy of the input at this scale (see imageio.c) */
+ extern float dt_imageio_export_input_scale;
++/* TRUE (embedders on small devices): 8 bit JPEGs are kept as 8 bit RGBA (TYPE_UINT8) in the
++   full size mipmap instead of float, a quarter of the memory; the pipe input converts */
++extern gboolean dt_imageio_ldr_8bit;
++/* > 0 (embedders): exports whose largest module needs more than this many bytes for its
++   input and output run the pipe on tiles of the output (see imageio.c) */
++extern size_t dt_imageio_export_tile_mem;
++/* tiled export in flight: number of tiles and the tile being processed (progress), and its
++   pipe (finalscale then resamples each tile in place, as for darktable's own tiling) */
++extern int dt_imageio_export_tiles, dt_imageio_export_tile;
++extern const void *dt_imageio_export_tile_pipe;
+ 
+ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid, const char *filename,
+                                  struct dt_imageio_module_format_t *format,
+diff --git a/src/imageio/imageio_jpeg.c b/src/imageio/imageio_jpeg.c
+index 01120a4b89..3e76b96f93 100644
+--- a/src/imageio/imageio_jpeg.c
++++ b/src/imageio/imageio_jpeg.c
+@@ -763,6 +763,28 @@ dt_imageio_retval_t dt_imageio_open_jpeg(dt_image_t *img,
+ 
+   img->width = jpg.width;
+   img->height = jpg.height;
++  if(dt_imageio_ldr_8bit)
++  {
++    // 8 bit RGBA straight into the mipmap: the pipe's base buffer converts (value / 255)
++    img->buf_dsc.channels = 4;
++    img->buf_dsc.datatype = TYPE_UINT8;
++    uint8_t *buf8 = dt_mipmap_cache_alloc(mbuf, img);
++    if(!buf8)
++    {
++      jpeg_destroy_decompress(&jpg.dinfo);
++      fclose(jpg.f);
++      return DT_IMAGEIO_CACHE_FULL;
++    }
++    if(dt_imageio_jpeg_read(&jpg, buf8)) return DT_IMAGEIO_FILE_CORRUPTED;
++    img->buf_dsc.cst = IOP_CS_RGB;
++    img->buf_dsc.filters = 0u;
++    img->flags &= ~DT_IMAGE_RAW;
++    img->flags &= ~DT_IMAGE_S_RAW;
++    img->flags &= ~DT_IMAGE_HDR;
++    img->flags |= DT_IMAGE_LDR;
++    img->loader = LOADER_JPEG;
++    return DT_IMAGEIO_OK;
++  }
+   uint8_t *tmp = dt_alloc_align_uint8((size_t)4 * jpg.width * jpg.height);
+   if(!tmp)
+   {
+diff --git a/src/iop/finalscale.c b/src/iop/finalscale.c
+index 4c7df7195f..a5a70faf92 100644
+--- a/src/iop/finalscale.c
++++ b/src/iop/finalscale.c
+@@ -19,6 +19,7 @@
+ #include "common/opencl.h"
+ #include "common/imagebuf.h"
+ #include "develop/imageop.h"
++#include "imageio/imageio_common.h"
+ #include "develop/imageop_math.h"
+ #include "develop/tiling.h"
+ #include "iop/iop_api.h"
+@@ -93,6 +94,14 @@ static gboolean _upscale_fits_device(const dt_dev_pixelpipe_iop_t *piece,
+ }
+ #endif
+ 
++/* a module level tile (darktable's tiling) or a tile of an embedder's tiled export
++   (dt_imageio_export_tile_pipe): the roi offsets place the tile in the image */
++static inline gboolean _is_tile(const dt_dev_pixelpipe_iop_t *piece)
++{
++  return piece->pipe->tiling
++    || (dt_imageio_export_tile_pipe && dt_imageio_export_tile_pipe == (const void *)piece->pipe);
++}
++
+ void modify_roi_in(dt_iop_module_t *self,
+                    dt_dev_pixelpipe_iop_t *piece,
+                    const dt_iop_roi_t *const roi_out,
+@@ -129,7 +138,7 @@ void modify_roi_in(dt_iop_module_t *self,
+   // a tile must reach the input row and column under its last output pixel;
+   // the truncated x/y above can leave its far edge one short of that, and
+   // at the image border no overlap makes up for it
+-  if(piece->pipe->tiling)
++  if(_is_tile(piece))
+   {
+     const int x_end = ceilf((roi_out->x + roi_out->width) / roi_out->scale);
+     const int y_end = ceilf((roi_out->y + roi_out->height) / roi_out->scale);
+@@ -198,7 +207,7 @@ int process_cl(dt_iop_module_t *self,
+                 piece->pipe, self, piece->pipe->devid, roi_in, roi_out, "device=%i", devid);
+   // when tiling, the roi offsets place the tile in the export; shifts are
+   // ignored otherwise
+-  if(exporting && piece->pipe->tiling)
++  if(exporting && _is_tile(piece))
+     return dt_iop_clip_and_zoom_tile_cl(devid, dev_out, dev_in, roi_out, roi_in);
+   else if(exporting)
+     return dt_iop_clip_and_zoom_roi_cl(devid, dev_out, dev_in, roi_out, roi_in);
+@@ -220,7 +229,7 @@ void process(dt_iop_module_t *self,
+                 piece->pipe, self, DT_DEVICE_CPU, roi_in, roi_out);
+ 
+   // see process_cl()
+-  if(exporting && piece->pipe->tiling)
++  if(exporting && _is_tile(piece))
+     dt_iop_clip_and_zoom_tile((float *)ovoid, (float *)ivoid, roi_out, roi_in);
+   else if(exporting)
+     dt_iop_clip_and_zoom_roi((float *)ovoid, (float *)ivoid, roi_out, roi_in);

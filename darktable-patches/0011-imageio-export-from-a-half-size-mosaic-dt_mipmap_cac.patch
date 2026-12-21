@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dtandroid <dtandroid@localhost>
+Date: Mon, 14 Dec 2026 09:40:35 -0500
+Subject: [PATCH 11/23] imageio: export from a half size mosaic
+ (dt_mipmap_cache_scaled_input) for small exports
+
+---
+ src/common/mipmap_cache.c    | 34 ++++++++++++++++++++++++++++++++++
+ src/common/mipmap_cache.h    |  7 +++++++
+ src/imageio/imageio.c        | 31 +++++++++++++++++++++++++++++--
+ src/imageio/imageio_common.h |  2 ++
+ 4 files changed, 72 insertions(+), 2 deletions(-)
+
+diff --git a/src/common/mipmap_cache.c b/src/common/mipmap_cache.c
+index 7dd8953a57..abf8b33a6a 100644
+--- a/src/common/mipmap_cache.c
++++ b/src/common/mipmap_cache.c
+@@ -1733,6 +1733,40 @@ void dt_mipmap_cache_copy_thumbnails(const dt_imgid_t dst_imgid,
+   }
+ }
+ 
++/* Like the F mip (the darkroom preview input), but at `scale` of the full image and in a new
++   buffer owned by the caller (release with dt_free_align). Mosaics keep their CFA pattern
++   (2x2 superpixel binning), so scale must be <= 0.5 for them. An embedder exporting at half
++   the sensor resolution or less uses this as the pipe input instead of the full mosaic, which
++   cuts the memory of the raw stage and of demosaic by 4. NULL on failure. */
++void *dt_mipmap_cache_scaled_input(const dt_imgid_t imgid,
++                                   const float scale,
++                                   uint32_t *width,
++                                   uint32_t *height,
++                                   float *iscale)
++{
++  const dt_image_t *image = dt_image_cache_get(imgid, 'r');
++  if(!image) return NULL;
++  const uint32_t wd = MAX(1, (uint32_t)(scale * image->width));
++  const uint32_t ht = MAX(1, (uint32_t)(scale * image->height));
++  const size_t bpp = image->buf_dsc.filters
++    ? (image->buf_dsc.datatype == TYPE_FLOAT ? sizeof(float) : sizeof(uint16_t))
++    : 4 * sizeof(float);
++  dt_image_cache_read_release(image);
++  // _init_f may round the size up by a pixel
++  void *out = dt_alloc_aligned(bpp * (size_t)(wd + 2) * (ht + 2));
++  if(!out) return NULL;
++  dt_mipmap_buffer_t dummy = { 0 };
++  *width = wd;
++  *height = ht;
++  _init_f(&dummy, (float *)out, width, height, iscale, imgid);
++  if(*width == 0 || *height == 0)
++  {
++    dt_free_align(out);
++    return NULL;
++  }
++  return out;
++}
++
+ // clang-format off
+ // modelines: These editor modelines have been set for all relevant files by tools/update_modelines.py
+ // vim: shiftwidth=2 expandtab tabstop=2 cindent
+diff --git a/src/common/mipmap_cache.h b/src/common/mipmap_cache.h
+index 54895b0fdb..d363e2c5d4 100644
+--- a/src/common/mipmap_cache.h
++++ b/src/common/mipmap_cache.h
+@@ -146,6 +146,13 @@ void dt_mipmap_cache_remove_at_size(const dt_imgid_t imgid, const dt_mipmap_size
+ void dt_mipmap_cache_evict(const dt_imgid_t imgid);
+ void dt_mipmap_cache_evict_at_size(const dt_imgid_t imgid, const dt_mipmap_size_t mip);
+ 
++// a downscaled copy of the full input (like DT_MIPMAP_F, at `scale`), owned by the caller
++void *dt_mipmap_cache_scaled_input(const dt_imgid_t imgid,
++                                   const float scale,
++                                   uint32_t *width,
++                                   uint32_t *height,
++                                   float *iscale);
++
+ // return the closest mipmap size
+ // for the given window you wish to draw.
+ // a dt_mipmap_size_t has always a fixed resolution associated with it,
+diff --git a/src/imageio/imageio.c b/src/imageio/imageio.c
+index f240095daa..837484ce30 100644
+--- a/src/imageio/imageio.c
++++ b/src/imageio/imageio.c
+@@ -1070,6 +1070,10 @@ static double _get_pipescale(dt_dev_pixelpipe_t *pipe,
+    preview pipe uses, so a 60 MP raw never goes through the pipe at full size. */
+ dt_mipmap_size_t dt_imageio_export_input_mip = DT_MIPMAP_FULL;
+ 
++/* > 0: an embedding exports from a downscaled copy of the input at this scale (see
++   dt_mipmap_cache_scaled_input), set only for exports at that size or smaller */
++float dt_imageio_export_input_scale = 0.0f;
++
+ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+                                       const char *filename,
+                                       dt_imageio_module_format_t *format,
+@@ -1103,6 +1107,7 @@ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+   if(!thumbnail_export)
+     dt_set_backthumb_time(600.0); // make sure we don't interfere
+ 
++  float *scaled_input = NULL;
+   dt_mipmap_buffer_t buf;
+   dt_mipmap_cache_get(&buf, imgid, dt_imageio_export_input_mip, DT_MIPMAP_BLOCKING, 'r');
+ 
+@@ -1242,8 +1247,28 @@ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+   dt_ioppr_resync_modules_order(&dev);
+ 
+   dt_dev_pixelpipe_set_icc(&pipe, icc_type, icc_filename, icc_intent);
+-  dt_dev_pixelpipe_set_input(&pipe, &dev, (float *)buf.buf,
+-                             buf.width, buf.height, buf.iscale);
++  uint32_t in_w = buf.width, in_h = buf.height;
++  float in_iscale = buf.iscale;
++  if(dt_imageio_export_input_scale > 0.0f && dt_imageio_export_input_mip == DT_MIPMAP_FULL)
++  {
++    scaled_input = dt_mipmap_cache_scaled_input(imgid, dt_imageio_export_input_scale,
++                                                &in_w, &in_h, &in_iscale);
++    if(!scaled_input)
++    {
++      in_w = buf.width;
++      in_h = buf.height;
++      in_iscale = buf.iscale;
++    }
++    else
++    {
++      // nothing in this export reads the full input any more: give its memory back
++      // (dt_cache_remove skips it if someone else holds it)
++      dt_mipmap_cache_release(&buf);
++      dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);
++    }
++  }
++  dt_dev_pixelpipe_set_input(&pipe, &dev, scaled_input ? scaled_input : (float *)buf.buf,
++                             in_w, in_h, in_iscale);
+   dt_dev_pixelpipe_create_nodes(&pipe, &dev);
+   dt_dev_pixelpipe_synch_all(&pipe, &dev);
+ 
+@@ -1526,6 +1551,7 @@ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+ 
+   dt_dev_pixelpipe_cleanup(&pipe);
+   dt_dev_cleanup(&dev);
++  dt_free_align(scaled_input);
+   dt_mipmap_cache_release(&buf);
+ 
+   if(!thumbnail_export && strcmp(format->mime(format_params), "memory")
+@@ -1565,6 +1591,7 @@ error:
+   dt_dev_pixelpipe_cleanup(&pipe);
+ error_early:
+   dt_dev_cleanup(&dev);
++  dt_free_align(scaled_input);
+   dt_mipmap_cache_release(&buf);
+ 
+   if(!thumbnail_export)
+diff --git a/src/imageio/imageio_common.h b/src/imageio/imageio_common.h
+index 746c28c354..dfc1d2d955 100644
+--- a/src/imageio/imageio_common.h
++++ b/src/imageio/imageio_common.h
+@@ -113,6 +113,8 @@ gboolean dt_imageio_export(const dt_imgid_t imgid,
+ 
+ /* which mip an export reads (default DT_MIPMAP_FULL); see imageio.c */
+ extern dt_mipmap_size_t dt_imageio_export_input_mip;
++/* > 0: export from a downscaled copy of the input at this scale (see imageio.c) */
++extern float dt_imageio_export_input_scale;
+ 
+ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid, const char *filename,
+                                  struct dt_imageio_module_format_t *format,

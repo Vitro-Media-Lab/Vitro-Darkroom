@@ -1,0 +1,254 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: android-native <an@localhost>
+Date: Sat, 12 Dec 2026 08:46:34 -0500
+Subject: [PATCH] android: make libcurl, libarchive and potrace optional
+
+Android builds have none of them. Without libcurl, spektrafilm data packs cannot be
+downloaded (they ship in the datadir); without libarchive there are no .dtdata
+sidecars; without potrace, ras2forms() returns no forms.
+---
+ src/CMakeLists.txt         | 26 ++++++++++++++++++++------
+ src/common/dtdata.c        | 32 ++++++++++++++++++++++++++++++++
+ src/common/ras2vect.c      | 21 +++++++++++++++++++++
+ src/common/spektra_fetch.c | 17 ++++++++++++++++-
+ 4 files changed, 89 insertions(+), 7 deletions(-)
+
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index a000192..5b5ca90 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -438,9 +438,14 @@ include_directories(SYSTEM ${LIBXML2_INCLUDE_DIR})
+ list(APPEND LIBS ${LIBXML2_LIBRARIES})
+ add_definitions(${LIBXML2_DEFINITIONS})
+ 
+-# Check for potrace
+-find_package(Potrace REQUIRED)
+-list(APPEND LIBS ${POTRACE_LIBRARY})
++# Check for potrace (optional: without it raster to vector masks are unavailable)
++find_package(Potrace)
++if(Potrace_FOUND)
++  list(APPEND LIBS ${POTRACE_LIBRARY})
++  add_definitions("-DHAVE_POTRACE")
++else()
++  message(STATUS "potrace not found: raster to vector masks disabled")
++endif()
+ 
+ if(USE_CAMERA_SUPPORT)
+   find_package(Gphoto2 2.5)
+@@ -609,8 +614,15 @@ if(PNG_VERSION_STRING VERSION_LESS 1.5)
+ endif()
+ 
+ # Use imported target for curl
+-find_package(CURL 7.56 REQUIRED)
+-list(APPEND LIBS CURL::libcurl)
++# optional: without curl there are no downloads (spektrafilm packs must be installed by hand)
++find_package(CURL 7.56)
++if(CURL_FOUND)
++  list(APPEND LIBS CURL::libcurl)
++  add_definitions("-DHAVE_CURL")
++else()
++  message(STATUS "libcurl not found: downloads (spektrafilm packs, AI models) disabled")
++  list(FILTER SOURCES EXCLUDE REGEX "common/curl_tools\\.c$")
++endif()
+ 
+ # libarchive for the .dtdata sidecar (common/dtdata.c) and AI model ZIP extraction
+ # On macOS with Homebrew, libarchive is keg-only
+@@ -628,10 +640,12 @@ if(APPLE)
+ endif()
+ find_package(LibArchive)
+ if(NOT LibArchive_FOUND)
+-  message(FATAL_ERROR "libarchive not found")
++  # optional: without it there are no .dtdata sidecars
++  message(STATUS "libarchive not found: .dtdata sidecars disabled")
+ else()
+   include_directories(SYSTEM ${LibArchive_INCLUDE_DIRS})
+   list(APPEND LIBS ${LibArchive_LIBRARIES})
++  add_definitions("-DHAVE_LIBARCHIVE")
+ endif()
+ 
+ # Require exiv2 >= 0.27.2 to make sure everything we need is available
+diff --git a/src/common/dtdata.c b/src/common/dtdata.c
+index c730956..10e9cf6 100644
+--- a/src/common/dtdata.c
++++ b/src/common/dtdata.c
+@@ -25,8 +25,10 @@
+ #include "common/math.h"
+ #include "develop/masks.h"
+ 
++#ifdef HAVE_LIBARCHIVE
+ #include <archive.h>
+ #include <archive_entry.h>
++#endif
+ #include <errno.h>
+ #include <glib/gstdio.h>
+ #include <png.h>
+@@ -90,7 +92,12 @@ int dt_dtdata_entry_kind(const char *entry)
+ 
+ gboolean dt_dtdata_enabled(void)
+ {
++#ifdef HAVE_LIBARCHIVE
+   return dt_image_get_xmp_mode() != DT_WRITE_XMP_NEVER;
++#else
++  // built without libarchive (Android): no .dtdata sidecars
++  return FALSE;
++#endif
+ }
+ 
+ guint dt_dtdata_generation(void)
+@@ -287,6 +294,7 @@ static float *_decode_gray_png(const uint8_t *data,
+ }
+ 
+ // --- zip ---
++#ifdef HAVE_LIBARCHIVE
+ 
+ static gboolean _write_entry(struct archive *w,
+                              const char *name,
+@@ -529,6 +537,30 @@ static GList *_zip_list_unlocked(const char *path, gboolean *ok)
+   return g_list_sort(list, (GCompareFunc)g_strcmp0);
+ }
+ 
++#else // !HAVE_LIBARCHIVE: no .dtdata zip support, every zip access fails cleanly
++
++static gboolean _zip_rewrite(const char *path,
++                             const GList *drop,
++                             const char *name,
++                             const void *data,
++                             const size_t len)
++{
++  return FALSE;
++}
++
++static GBytes *_zip_read(const char *path, const char *name)
++{
++  return NULL;
++}
++
++static GList *_zip_list_unlocked(const char *path, gboolean *ok)
++{
++  *ok = FALSE;
++  return NULL;
++}
++
++#endif // HAVE_LIBARCHIVE
++
+ static GList *_zip_list(const char *path, gboolean *ok)
+ {
+   g_rw_lock_reader_lock(&_lock);
+diff --git a/src/common/ras2vect.c b/src/common/ras2vect.c
+index 21b4862..f18097d 100644
+--- a/src/common/ras2vect.c
++++ b/src/common/ras2vect.c
+@@ -17,7 +17,9 @@
+ */
+ 
+ #include <stddef.h>
++#ifdef HAVE_POTRACE
+ #include <potracelib.h>
++#endif
+ 
+ #include "develop/masks.h"
+ 
+@@ -26,6 +28,7 @@
+ #endif
+ 
+ /* Macros as in Inkscape */
++#ifdef HAVE_POTRACE
+ #define BM_WORDBITS   (8 * (int)sizeof(potrace_word))
+ #define BM_HIBIT      ((potrace_word)1 << (BM_WORDBITS-1))
+ 
+@@ -289,6 +292,24 @@ GList *ras2forms(const float *mask,
+   return forms;
+ }
+ 
++#else // !HAVE_POTRACE (Android build): raster to vector masks are unavailable
++
++GList *ras2forms(const float *mask,
++                 const int width,
++                 const int height,
++                 const dt_image_t *const image,
++                 const float threshold,
++                 const int turdsize,
++                 const double alphamax,
++                 GList **out_signs)
++{
++  if(out_signs) *out_signs = NULL;
++  dt_print(DT_DEBUG_ALWAYS, "[ras2forms] darktable was built without potrace");
++  return NULL;
++}
++
++#endif // HAVE_POTRACE
++
+ // clang-format off
+ // modelines: These editor modelines have been set for all relevant files by tools/update_modelines.py
+ // vim: shiftwidth=2 expandtab tabstop=2 cindent
+diff --git a/src/common/spektra_fetch.c b/src/common/spektra_fetch.c
+index f74b992..956f607 100644
+--- a/src/common/spektra_fetch.c
++++ b/src/common/spektra_fetch.c
+@@ -20,14 +20,18 @@
+ 
+ #include "common/spektra_sim.h"
+ 
++#ifdef HAVE_CURL
+ #include "common/curl_tools.h"
++#endif
+ #include "common/darktable.h"
+ #include "common/file_location.h"
+ #include "control/conf.h"
+ #include "control/control.h"
+ #include "develop/develop.h"
+ 
++#ifdef HAVE_CURL
+ #include <curl/curl.h>
++#endif
+ #include <glib.h>
+ #include <glib/gi18n.h>
+ #include <glib/gstdio.h>
+@@ -119,7 +123,7 @@ guint sf_fetch_generation(void)
+   return g;
+ }
+ 
+-static void _set_status(const sf_fetch_state_t state,
++G_GNUC_UNUSED static void _set_status(const sf_fetch_state_t state,
+                         const double progress,
+                         const char *msg)
+ {
+@@ -845,6 +849,7 @@ gboolean sf_fetch_resolve_pack_dir(const uint32_t wanted_lut_hash,
+   return FALSE;
+ }
+ 
++#ifdef HAVE_CURL // Android builds have no libcurl: film packs ship in the datadir instead
+ /* ---------------------------------------------------------------------- */
+ /* http                                                                   */
+ /* ---------------------------------------------------------------------- */
+@@ -1765,6 +1770,8 @@ out:
+   return NULL;
+ }
+ 
++#endif // HAVE_CURL
++
+ static gboolean _fetch_launch(uint32_t wanted_lut_hash,
+                               uint32_t wanted_pack_hash,
+                               gboolean check_only);
+@@ -1802,6 +1809,13 @@ static gboolean _fetch_launch(const uint32_t wanted_lut_hash,
+                               const uint32_t wanted_pack_hash,
+                               const gboolean check_only)
+ {
++#ifndef HAVE_CURL
++  g_mutex_lock(&_sf.lock);
++  _sf.state = SF_FETCH_FAILED;
++  g_strlcpy(_sf.message, _("this build cannot download data packs"), sizeof(_sf.message));
++  g_mutex_unlock(&_sf.lock);
++  return FALSE;
++#else
+   if(!_sf.inited) return FALSE;
+ 
+   g_mutex_lock(&_sf.lock);
+@@ -1836,6 +1850,7 @@ static gboolean _fetch_launch(const uint32_t wanted_lut_hash,
+   g_mutex_unlock(&_sf.lock);
+ 
+   return started;
++#endif // HAVE_CURL
+ }
+ 
+ // clang-format off

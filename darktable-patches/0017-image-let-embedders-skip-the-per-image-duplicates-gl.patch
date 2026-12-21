@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dtandroid <dt@localhost>
+Date: Wed, 16 Dec 2026 20:16:37 -0500
+Subject: [PATCH 17/23] image: let embedders skip the per-image duplicates glob
+ on import
+
+---
+ src/common/image.c | 8 +++++++-
+ src/common/image.h | 1 +
+ 2 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/src/common/image.c b/src/common/image.c
+index c5f19866ed..05380f572b 100644
+--- a/src/common/image.c
++++ b/src/common/image.c
+@@ -2030,6 +2030,11 @@ static gboolean _valid_glob_match(const char *const name, size_t offset)
+ }
+ #endif /* !_WIN32 */
+ 
++/* embedders that have already listed the folder (dtandroid's folder import) set this when it holds
++   no versioned sidecars: saves a whole-directory glob() per imported image, which is quadratic and
++   very slow on Android's FUSE storage */
++gboolean dt_image_skip_duplicates_glob = FALSE;
++
+ GList* dt_image_find_duplicates(const char* filename)
+ {
+   // find all duplicates of an image by looking for all possible
+@@ -2065,7 +2070,8 @@ GList* dt_image_find_duplicates(const char* filename)
+   // now collect all file_N*N.ext.xmp matches
+   static const char glob_pattern[] = "_[0-9]*[0-9]";
+   const size_t gp_len = strlen(glob_pattern);
+-  if(fn_len + gp_len + xmp_len < sizeof(pattern)) // enough space to build pattern?
++  if(!dt_image_skip_duplicates_glob
++     && fn_len + gp_len + xmp_len < sizeof(pattern)) // enough space to build pattern?
+   {
+     // add GLOB.ext.xmp to the root of the basename
+     g_strlcpy(pattern + ext_offset, glob_pattern, sizeof(pattern) - fn_len);
+diff --git a/src/common/image.h b/src/common/image.h
+index 93bb2cd5d3..c68b53fad2 100644
+--- a/src/common/image.h
++++ b/src/common/image.h
+@@ -567,6 +567,7 @@ int dt_image_get_xmp_rating(const dt_image_t *img);
+ int dt_image_get_xmp_rating_from_flags(const int flags);
+ /** finds all xmp duplicates for the given image in the database. */
+ GList* dt_image_find_duplicates(const char* filename);
++extern gboolean dt_image_skip_duplicates_glob;
+ /** get image id by filename */
+ dt_imgid_t dt_image_get_id_full_path(const gchar *filename);
+ /** get image id by film_id and filename */

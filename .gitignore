@@ -1,0 +1,20 @@
+# signing keys and passwords never go in the repository
+keystore/
+*.jks
+*.keystore
+*password*
+local.properties
+# build outputs
+build/
+.gradle/
+.cxx/
+*.apk
+*.aab
+__pycache__/
+*.pyc
+android-native/dist/
+android-native/logs/
+engine/tests/results/
+shim/build/
+ui/android/app/src/main/jniLibs/
+ui/android/app/src/screenshotTestDebug/

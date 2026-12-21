@@ -1,0 +1,7 @@
+<resources>
+    <!-- Android 12+ launch splash: the adaptive icon on the bar grey -->
+    <style name="Theme.DtDarkroom" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/dt_panel</item>
+        <item name="android:windowSplashScreenBackground">@color/dt_bar</item>
+    </style>
+</resources>

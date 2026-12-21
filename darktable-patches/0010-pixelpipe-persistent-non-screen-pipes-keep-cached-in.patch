@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dtandroid <dtandroid@localhost>
+Date: Mon, 14 Dec 2026 09:22:48 -0500
+Subject: [PATCH 10/23] pixelpipe: persistent non-screen pipes keep cached
+ inputs (no in-place colorspace transform)
+
+---
+ src/develop/pixelpipe_hb.c | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/src/develop/pixelpipe_hb.c b/src/develop/pixelpipe_hb.c
+index cdf5749f3b..206a07a13b 100644
+--- a/src/develop/pixelpipe_hb.c
++++ b/src/develop/pixelpipe_hb.c
+@@ -64,6 +64,14 @@ static inline gboolean _pipe_has_shutdown(dt_dev_pixelpipe_t *pipe)
+       && stopper != DT_DEV_PIXELPIPE_STOP_DATA;
+ }
+ 
++/* a pipe whose cache lines outlive the run: the screen pipes, and any other pipe given
++   more than the two ping-pong lines (an embedder's persistent pipe). Such a pipe must not
++   convert a cached input buffer in place, or the cache line is lost for the next run. */
++static inline gboolean _pipe_keeps_cache(const dt_dev_pixelpipe_t *pipe)
++{
++  return dt_pipe_is_screen(pipe) || pipe->cache.entries > DT_PIPECACHE_MIN;
++}
++
+ // benchmarking and pfm dumps should happen for these pipes if there is no shutdown request
+ static inline gboolean _is_debug_pipe(dt_dev_pixelpipe_t *pipe)
+ {
+@@ -1757,7 +1765,7 @@ static float *_blend_transform_buffer(const dt_dev_pixelpipe_t *pipe,
+                                       const dt_iop_roi_t *roi,
+                                       const int ch)
+ {
+-  if(tmp != input || !dt_pipe_is_screen(pipe) || dt_image_is_rawprepare_supported(&pipe->image))
++  if(tmp != input || !_pipe_keeps_cache(pipe) || dt_image_is_rawprepare_supported(&pipe->image))
+     return tmp;
+   float *copy = dt_iop_image_alloc(roi->width, roi->height, ch);
+   if(!copy)
+@@ -1825,7 +1833,7 @@ static gboolean _pixelpipe_process_on_CPU(dt_dev_pixelpipe_t *pipe,
+      If allocation of that buffer fails, we fallback to invalidation.
+   */
+   dt_iop_colorspace_type_t cst_tmp = cst_from;
+-  float *tmp = cst_from != cst_to && dt_pipe_is_screen(pipe)
++  float *tmp = cst_from != cst_to && _pipe_keeps_cache(pipe)
+                   ? dt_iop_image_alloc(roi_in->width, roi_in->height, piece->colors)
+                   : input;
+   if(tmp == NULL) tmp = input;
+@@ -2940,7 +2948,7 @@ static gboolean _dev_pixelpipe_process_rec(dt_dev_pixelpipe_t *pipe,
+       }
+ 
+       // make sure colorspace transforms happen on a temporary buffer
+-      float *tmp = convert && cl_mem_input == NULL && dt_pipe_is_screen(pipe)
++      float *tmp = convert && cl_mem_input == NULL && _pipe_keeps_cache(pipe)
+                   ? dt_iop_image_alloc(roi_in.width, roi_in.height, piece->colors)
+                   : input;
+       if(tmp == NULL) tmp = input;

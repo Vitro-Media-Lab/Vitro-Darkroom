@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dtandroid-host <host@dtandroid.invalid>
+Date: Sat, 12 Dec 2026 08:43:13 -0500
+Subject: [PATCH 01/23] cmake: add USE_DTVK option (Vulkan backend for the
+ OpenCL layer)
+
+USE_DTVK replaces common/opencl.c and common/dlopencl.c with the dtvk
+backend in common/dtvk/, links Vulkan, skips cltest and the .cl kernel
+install, and installs prebuilt clspv SPIR-V kernels from DTVK_SPV_DIR to
+<datadir>/kernels-spv (also mirrored into the build tree).
+---
+ DefineOptions.cmake |  1 +
+ data/CMakeLists.txt | 19 +++++++++++++++++--
+ src/CMakeLists.txt  | 16 ++++++++++++++--
+ 3 files changed, 32 insertions(+), 4 deletions(-)
+
+diff --git a/DefineOptions.cmake b/DefineOptions.cmake
+index 4a812f5772..bb5dc3dad7 100644
+--- a/DefineOptions.cmake
++++ b/DefineOptions.cmake
+@@ -9,6 +9,7 @@ option(USE_LIBSECRET "Build libsecret password storage back-end" ON)
+ option(USE_UNITY "Use libunity to report progress in the launcher" OFF)
+ option(USE_OPENMP "Use OpenMP threading support." ON)
+ option(USE_OPENCL "Use OpenCL support." ON)
++option(USE_DTVK "Run darktable's OpenCL kernels as clspv SPIR-V on Vulkan (dtvk backend, replaces the OpenCL runtime)" OFF)
+ option(USE_GRAPHICSMAGICK "Use GraphicsMagick library for image import." ON)
+ option(USE_IMAGEMAGICK "Use ImageMagick library for image import." OFF)
+ option(USE_DARKTABLE_PROFILING OFF)
+diff --git a/data/CMakeLists.txt b/data/CMakeLists.txt
+index dcd8da6dc9..c04c2782d1 100644
+--- a/data/CMakeLists.txt
++++ b/data/CMakeLists.txt
+@@ -1,9 +1,24 @@
+ add_subdirectory(pixmaps ${DARKTABLE_DATADIR}/pixmaps)
+ add_subdirectory(styles ${DARKTABLE_DATADIR}/styles)
+ 
+-if(USE_OPENCL)
++if(USE_OPENCL AND NOT USE_DTVK)
+ 	add_subdirectory(kernels ${DARKTABLE_DATADIR}/kernels)
+-endif(USE_OPENCL)
++endif()
++
++if(USE_OPENCL AND USE_DTVK)
++	# prebuilt clspv SPIR-V kernels (dtandroid/kernels/build_kernels.sh output), one per
++	# programs.conf entry, installed to <datadir>/kernels-spv and mirrored into the build tree
++	set(DTVK_SPV_DIR "" CACHE PATH "directory with the clspv-built *.spv kernels and programs.conf")
++	if(DTVK_SPV_DIR)
++		file(GLOB DTVK_SPV_FILES "${DTVK_SPV_DIR}/*.spv")
++		list(FILTER DTVK_SPV_FILES EXCLUDE REGEX "\\.invalid\\.spv$")
++		install(FILES ${DTVK_SPV_FILES} "${DTVK_SPV_DIR}/programs.conf"
++			DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/darktable/kernels-spv COMPONENT DTApplication)
++		file(COPY ${DTVK_SPV_FILES} "${DTVK_SPV_DIR}/programs.conf" DESTINATION "${DARKTABLE_DATADIR}/kernels-spv")
++	else()
++		message(WARNING "USE_DTVK is on but DTVK_SPV_DIR is not set: no GPU kernels will be installed")
++	endif()
++endif()
+ 
+ FILE(GLOB THEME_FILES "themes/*.css")
+ FILE(COPY ${THEME_FILES} DESTINATION "${DARKTABLE_DATADIR}/themes")
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 1f631fe8f1..c6a87b31ef 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -865,6 +865,18 @@ if(USE_OPENCL)
+   add_definitions("-DHAVE_OPENCL")
+ endif(USE_OPENCL)
+ 
++if(USE_OPENCL AND USE_DTVK)
++  # dtvk: same dt_opencl_* API on Vulkan compute, kernels precompiled to SPIR-V with clspv
++  # and loaded from <datadir>/kernels-spv/. No OpenCL ICD, no dlopen of libOpenCL.
++  find_package(Vulkan REQUIRED)
++  list(FILTER SOURCES EXCLUDE REGEX "common/(opencl|dlopencl)\\.c$")
++  set(DTVK_SOURCES "common/dtvk/opencl_dtvk.c" "common/dtvk/dtvk_core.c" "common/dtvk/dtvk_reflect.c")
++  set(SOURCES ${SOURCES} ${DTVK_SOURCES})
++  set_source_files_properties(${DTVK_SOURCES} PROPERTIES COMPILE_DEFINITIONS "DTVK_IN_DARKTABLE")
++  list(APPEND LIBS Vulkan::Vulkan)
++  add_definitions("-DHAVE_DTVK")
++endif()
++
+ 
+ # Check for __builtin_cpu_supports here due to a bug in clang/llvm. LLVM uses
+ # libgcc to provide the symbols, so if clang wasn't compiled with libgcc, the
+@@ -1346,10 +1358,10 @@ add_subdirectory(iop ${DARKTABLE_LIBDIR}/plugins)
+ # Compile export modules
+ add_subdirectory(imageio ${DARKTABLE_LIBDIR}/plugins/imageio)
+ 
+-if(HAVE_OPENCL)
++if(HAVE_OPENCL AND NOT USE_DTVK)
+   # have a small test program, to be run as root on some systems to enable the driver to run cl stuff
+   add_subdirectory(cltest)
+-endif(HAVE_OPENCL)
++endif()
+ 
+ # have a command line interface
+ add_subdirectory(cli)

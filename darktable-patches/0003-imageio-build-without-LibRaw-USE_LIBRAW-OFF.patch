@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dtandroid-host <host@dtandroid.invalid>
+Date: Sat, 12 Dec 2026 09:02:51 -0500
+Subject: [PATCH 03/23] imageio: build without LibRaw (USE_LIBRAW=OFF)
+
+The CR3 and X3F magic table entries and the final LibRaw fallback call
+dt_imageio_open_libraw unconditionally; guard them with HAVE_LIBRAW like
+the rest of the LibRaw code.
+---
+ src/imageio/imageio.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/imageio/imageio.c b/src/imageio/imageio.c
+index 1cfc959931..e26a15bb5c 100644
+--- a/src/imageio/imageio.c
++++ b/src/imageio/imageio.c
+@@ -297,10 +297,12 @@ static const dt_magic_bytes_t _magic_signatures[] = {
+   // most CR2
+   { DT_FILETYPE_CR2, TRUE, 0, 10, _open_rawspeed,
+     { 'I', 'I', '*', 0x00, 0x10, 0x00, 0x00, 0x00, 'C', 'R' } },
++#ifdef HAVE_LIBRAW
+   // CR3 (ISOBMFF)
+   { DT_FILETYPE_CR3, TRUE, 0, 24, dt_imageio_open_libraw,
+     { 0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'c', 'r', 'x', ' ',
+       0x00, 0x00, 0x00, 0x01, 'c', 'r', 'x', ' ', 'i', 's', 'o', 'm' } },
++#endif
+   // older Canon RAW formats using TIF extension
+   { DT_FILETYPE_CRW, TRUE, 0, 10, _open_rawspeed,
+     { 'I', 'I', '*', 0x00, 0x00, 0x03, 0x00, 0x00, 0xFF, 0x01 } }, // i.e. DCS1
+@@ -334,9 +336,11 @@ static const dt_magic_bytes_t _magic_signatures[] = {
+   // Panasonic RW2 file
+   { DT_FILETYPE_RW2, TRUE, 0, 8, _open_rawspeed,
+     { 'I', 'I', 'U', 0x00, 0x08, 0x00, 0x00, 0x00 } },
++#ifdef HAVE_LIBRAW
+   // Sigma Foveon X3F file
+   { DT_FILETYPE_X3F, TRUE, 0, 4, dt_imageio_open_libraw,
+     { 'F', 'O', 'V', 'b' } },
++#endif
+   // Nikon NEF files are TIFFs with (usually) the string "NIKON CORP" early in the file
+   { DT_FILETYPE_NEF, FALSE, 0, 4, _try_open_as_tiff_on_failure_fallback_to_rawspeed,
+     { 'I', 'I', '*', 0x00 }, "NIKON CORP" },
+@@ -1642,9 +1646,11 @@ dt_imageio_retval_t dt_imageio_open(dt_image_t *img,
+     if(!_image_handled(ret))
+       ret = _open_rawspeed(img, filename, buf);
+ 
++#ifdef HAVE_LIBRAW
+     // fallback that tries to open file via LibRaw to support Canon CR3
+     if(!_image_handled(ret))
+       ret = dt_imageio_open_libraw(img, filename, buf);
++#endif
+ 
+     // final fallback that tries to open file via GraphicsMagick or ImageMagick
+     if(!_image_handled(ret))

@@ -1,0 +1,12 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.cxx/
+.externalNativeBuild/
+# signing keys never go into the public repository (anyone holding the key can ship
+# "updates" to installed copies); keep keystore/ in a private backup instead
+keystore/
+*.keystore
+*.jks

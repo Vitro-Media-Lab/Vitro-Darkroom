@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>dt darkroom: layout mock</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  /* Same neutral greys as ui/theme/Theme.kt (Dt object). R = G = B everywhere. */
+  :root {
+    --surround:#262626; --panel:#1c1c1c; --raised:#242424; --track:#333333;
+    --fill:#5e5e5e; --fill-active:#7a7a7a; --line:#3a3a3a;
+    --text:#d4d4d4; --dim:#8c8c8c; --faint:#5c5c5c; --on:#e6e6e6; --off:#4a4a4a;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#121212; color:var(--text); font:13px/1.3 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  h1 { font-size:15px; font-weight:500; color:var(--dim); margin:18px 24px 4px; }
+  p.note { color:var(--faint); margin:0 24px 14px; max-width:980px; font-size:12px; }
+  .frames { display:flex; flex-wrap:wrap; gap:32px; padding:0 24px 40px; align-items:flex-start; }
+  .device { border:10px solid #050505; border-radius:28px; background:var(--surround); overflow:hidden; position:relative; flex:none; }
+  .phone { width:392px; height:850px; }
+  .tablet { width:1280px; height:800px; border-radius:22px; }
+  .label { color:var(--faint); font-size:11px; margin:0 0 6px 4px; }
+  .col { display:flex; flex-direction:column; height:100%; }
+  .row { display:flex; align-items:center; }
+  .topbar { height:52px; background:var(--panel); padding-left:12px; flex:none; }
+  .topbar .title { flex:1; min-width:0; }
+  .topbar .t1 { font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .topbar .t2 { font-size:11px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .barbtn { padding:8px 12px; border-radius:6px; margin:0 2px; color:var(--text); cursor:pointer; user-select:none; }
+  .barbtn.glyph { font-size:20px; padding:4px 10px; }
+  .barbtn.dis { color:var(--faint); }
+  .barbtn.sel { background:var(--fill); }
+  .viewport { position:relative; flex:1; min-height:0; background:var(--surround); }
+  .viewport canvas { position:absolute; inset:0; width:100%; height:100%; }
+  .before { position:absolute; left:10px; bottom:10px; padding:9px 14px; border-radius:18px; background:rgba(28,28,28,.85); font-size:12px; cursor:pointer; user-select:none; }
+  .before.held { background:var(--fill-active); }
+  .zoom { position:absolute; right:12px; bottom:12px; font-size:11px; color:var(--dim); }
+  .strip { background:var(--panel); padding:6px 8px; display:flex; gap:4px; overflow-x:auto; flex:none; scrollbar-width:none; }
+  .chip { display:flex; align-items:center; gap:7px; padding:8px 12px; border-radius:16px; background:var(--raised); white-space:nowrap; cursor:pointer; }
+  .chip.sel { background:var(--fill); color:var(--on); }
+  .dot { width:7px; height:7px; border-radius:50%; background:var(--on); flex:none; }
+  .dot.off { background:var(--off); }
+  .panel { background:var(--panel); display:flex; flex-direction:column; min-height:0; }
+  .mhead { height:48px; padding:0 4px 0 14px; flex:none; }
+  .mhead .name { flex:1; font-size:16px; font-weight:500; }
+  .icon { width:40px; text-align:center; color:var(--dim); font-size:18px; }
+  .switch { width:44px; height:24px; border-radius:12px; background:var(--fill); position:relative; margin:0 8px 0 4px; flex:none; cursor:pointer; }
+  .switch::after { content:""; position:absolute; top:4px; left:24px; width:16px; height:16px; border-radius:50%; background:var(--on); }
+  .switch.offs { background:var(--track); border:1px solid var(--line); }
+  .switch.offs::after { left:4px; background:var(--dim); top:3px; }
+  .scroll { overflow-y:auto; padding:4px 12px 24px; min-height:0; flex:1; scrollbar-width:thin; scrollbar-color:#444 transparent; }
+  .stock { padding:10px 12px; border-radius:6px; background:var(--raised); margin:4px 0; cursor:pointer; }
+  .stock .k { font-size:11px; color:var(--dim); }
+  .stock .v { font-size:17px; font-weight:500; color:var(--on); }
+  .stock .d { font-size:12px; color:var(--dim); }
+  .stock .caret { color:var(--dim); margin-left:auto; }
+  .small { font-size:11px; color:var(--dim); margin:8px 0 0 2px; }
+  .chips { display:flex; gap:4px; overflow-x:auto; padding:4px 0; scrollbar-width:none; }
+  .fchip { padding:7px 12px; border-radius:14px; background:var(--raised); border:1px solid var(--line); color:var(--dim); font-size:12px; white-space:nowrap; cursor:pointer; }
+  .fchip.sel { background:var(--fill); border-color:var(--fill); color:var(--on); }
+  .tabs { display:flex; gap:4px; padding:6px 0; overflow-x:auto; }
+  .tab { padding:8px 14px; border-radius:16px; background:var(--raised); color:var(--dim); cursor:pointer; white-space:nowrap; }
+  .tab.sel { background:var(--fill); color:var(--on); }
+  .sec { margin-top:8px; border-radius:4px; background:var(--raised); min-height:40px; padding:0 2px 0 10px; color:var(--dim); cursor:pointer; }
+  .sec .t { flex:1; margin-left:6px; }
+  .slider { position:relative; height:38px; margin:3px 0; border-radius:4px; background:var(--track); overflow:hidden; cursor:ew-resize; user-select:none; touch-action:none; }
+  .slider .f { position:absolute; top:0; bottom:0; background:var(--fill); }
+  .slider.drag .f { background:var(--fill-active); }
+  .slider .m { position:absolute; top:0; bottom:0; width:3px; background:var(--text); margin-left:-1.5px; }
+  .slider .dft { position:absolute; bottom:0; height:30%; width:2px; background:var(--faint); margin-left:-1px; }
+  .slider .lbl { position:absolute; inset:0; display:flex; align-items:center; padding:0 10px; }
+  .slider .lbl .v { margin-left:auto; font-weight:500; }
+  .slider .lbl .fine { color:var(--dim); font-size:11px; margin-right:8px; }
+  .slider.disabled .lbl span:first-child { color:var(--faint); }
+  .boolrow { min-height:44px; padding:0 4px; }
+  .boolrow .t { flex:1; }
+  .choice { height:38px; margin:3px 0; border-radius:4px; background:var(--track); padding:0 10px; }
+  .choice .v { margin-left:auto; font-weight:500; }
+  .film { background:var(--panel); padding:8px; display:flex; gap:6px; overflow-x:auto; flex:none; }
+  .thumb { flex:none; width:112px; border-radius:4px; background:var(--raised); border:1px solid var(--line); position:relative; overflow:hidden; }
+  .thumb.cur { border:2px solid var(--on); }
+  .thumb span { position:absolute; left:0; bottom:0; font-size:10px; color:var(--dim); background:rgba(28,28,28,.7); padding:3px; }
+  .thumb canvas { width:100%; height:100%; display:block; }
+  .modcol { width:380px; flex:none; background:var(--panel); overflow-y:auto; scrollbar-width:thin; scrollbar-color:#444 transparent; border-left:1px solid #202020; }
+  .modrow { height:46px; padding:0 14px; cursor:pointer; }
+  .modrow .n { flex:1; margin-left:12px; font-size:14px; }
+  .modrow .g { font-size:11px; color:var(--faint); }
+  .expanded { border:1px solid var(--line); }
+  .legend { color:var(--faint); font-size:12px; margin:0 24px 30px; max-width:1100px; }
+  .legend b { color:var(--dim); font-weight:500; }
+</style>
+</head>
+<body>
+<h1>dt darkroom: layout mock (spektrafilm panel open)</h1>
+<p class="note">Static mock of the Compose layouts in ui/android (DarkroomScreen.kt, ModulePanel.kt, ParamSlider.kt). Module list, labels, ranges and defaults are Elijah's 14-module preset as transcribed in ModuleCatalog.kt from darktable master 022da78. The image is the FakeEngine's procedural test scene. Sliders here respond to mouse drag (relative, with fine adjust when you move the pointer away vertically), double click resets, tabs switch. Values are display-only.</p>
+
+<div class="frames">
+  <div>
+    <div class="label">phone, portrait (compact layout), 392 x 850 dp</div>
+    <div class="device phone"><div class="col" id="phone"></div></div>
+  </div>
+  <div>
+    <div class="label">tablet, landscape (expanded layout), 1280 x 800 dp</div>
+    <div class="device tablet"><div class="col" id="tablet"></div></div>
+  </div>
+</div>
+<p class="legend"><b>Touch model.</b> Sliders: relative drag over the soft range, never jump on touch. Fine adjust: move the finger away from the slider vertically (1/2 at one finger width, about 1/10 at five) and/or drag slowly (x0.25); the factor shows while dragging. Double tap resets to the darktable default. Long press opens numeric entry with the full hard range and +/- steps. <b>Image.</b> Pinch zoom, pan, double tap toggles fit / 1:1, press and hold "before" for the image as opened. <b>History.</b> undo / redo in the bar, "history" opens the list (tap an item to jump, compress).</p>
+
+<script>
+// ---- data mirrored from ModuleCatalog.kt -----------------------------------
+const STACK_DISPLAY = [ // darktable display order: last in pipe at the top
+  ["colorout","output color profile","technical"],["spektrafilm","spektrafilm","film"],["sigmoid","sigmoid","tone"],
+  ["sharpen","sharpen","correct"],["contrastntexture","contrast & texture","tone"],["channelmixerrgb","color calibration","color"],
+  ["colorin","input color profile","technical"],["exposure","exposure","base"],["flip","orientation","technical"],
+  ["denoiseprofile","denoise (profiled)","correct"],["demosaic","demosaic","technical"],["highlights","highlight reconstruction","base"],
+  ["temperature","white balance","base"],["rawprepare","raw black/white point","technical"]];
+
+// [name, label, min, max, default, softMin, softMax, digits, unit]
+const F = {
+  exposure_ev:["film exposure",-12,12,0,-4,4,2," EV"], push_pull_stops:["push/pull",-4,4,0,-4,4,2," stops"],
+  development_min:["development time",0,15,0,0,15,1," min"], film_gamma_factor:["development gamma",.25,4,1,.25,2,2,""],
+  film_gamma_factor_fast:["fast layer gamma",.25,4,1,.25,2,2,""], film_gamma_factor_slow:["slow layer gamma",.25,4,1,.25,2,2,""],
+  film_developer_exhaustion:["developer exhaustion",0,1,0,0,1,2,""],
+  couplers_amount:["DIR couplers",0,1,1,0,1,2,""], couplers_inhibition_same:["same-layer inhibition",0,3,1,0,3,2,""],
+  couplers_inhibition_inter:["interlayer inhibition",0,3,1,0,3,2,""], couplers_diffusion_um:["inhibitor spread",0,60,20,0,60,1," µm"],
+  couplers_tail_um:["spread tail",0,400,200,0,400,0," µm"], couplers_tail_weight:["tail weight",0,1,.03,0,1,3,""],
+  diffusion_strength:["diffusion strength",0,2,.5,0,2,2,""], diffusion_scale:["diffusion size",.2,4,1,.2,4,2,""],
+  diffusion_warmth:["diffusion halo warmth",-1.5,1.5,0,-1.5,1.5,2,""],
+  print_exposure_ev:["print exposure compensation",-3,3,0,-3,3,2," EV"], print_contrast:["print gamma",.5,2,1,.5,2,2,""],
+  filter_m:["filtration M",-60,60,0,-60,60,1," CC"], filter_y:["filtration Y",-60,60,0,-60,60,1," CC"],
+  print_development_min:["development time",0,15,0,0,15,1," min"], print_gamma_r:["print gamma red",.5,2,1,.5,2,2,""],
+  print_gamma_g:["print gamma green",.5,2,1,.5,2,2,""], print_gamma_b:["print gamma blue",.5,2,1,.5,2,2,""],
+  preflash_exposure:["preflash exposure",0,2,0,0,.5,3,""], preflash_m_shift:["preflash M filter shift",-60,60,0,-60,60,1," CC"],
+  preflash_y_shift:["preflash Y filter shift",-60,60,0,-60,60,1," CC"],
+  print_diffusion_strength:["print diffusion strength",0,2,.5,0,2,2,""], print_diffusion_scale:["print diffusion size",.2,4,1,.2,4,2,""],
+  print_diffusion_warmth:["print diffusion halo warmth",-1.5,1.5,0,-1.5,1.5,2,""],
+  grain_granularity:["granularity",0,4,1,.25,2.5,2,""], grain_amount:["grain strength",0,8,1,0,2,2,""],
+  grain_uniformity:["uniformity",.5,1.03,1,.9,1.02,3,""], grain_sublayer_scale:["sublayer particle scale",0,2,1,0,2,2,""],
+  grain_density_min:["density floor",0,4,1,.25,2.5,2,""], grain_blur:["grain blur",.2,4,1,.2,4,2,""],
+  grain_dye_cloud:["dye cloud size",0,4,1,0,4,2,""], grain_usm_sigma:["recovery radius",0,3,.7,0,3,2,""],
+  grain_usm_amount:["recovery strength",0,2,1.5,0,2,2,""],
+  scatter_amount:["scatter amount",0,1,1,0,1,2,""], scatter_scale:["scatter size",.2,4,1,.2,1.5,2,""],
+  halation_amount:["halation strength",0,8,1,0,2,2,""], halation_scale:["halation size",.2,4,1,.2,4,2,""],
+  boost_ev:["highlight boost",0,10,0,0,10,2," EV"], boost_range:["boost range",0,1,.3,0,1,2,""], protect_ev:["boost protect",0,6,4,0,6,2," EV"],
+  output_luminance_boost:["pre-compression boost",.5,4,1,.5,4,2,""], output_scale:["post-compression scale",.5,4,1,.5,4,2,""],
+  scan_blur:["scanner blur",0,4,0,0,4,2,""], scan_usm_sigma:["scanner sharpen radius",0,3,.7,0,3,2,""],
+  scan_usm_amount:["scanner sharpen strength",0,2,.7,0,2,2,""], glare_percent:["viewing glare",0,1,0,0,1,2,""],
+  scan_black_level:["black level",-.1,1,.01,-.1,.1,3,""], scan_white_level:["white level",0,1,.98,.8,1,3,""],
+  film_format_mm:["frame long edge",5,250,36,8,130,1," mm"],
+};
+const B = { diffusion_on:["enable diffusion filter",false], print_diffusion_on:["enable print diffusion",false],
+  grain_on:["enable grain",true], halation_on:["enable halation and scatter",true], print_auto_exposure:["auto print exposure",false],
+  adaptation_bandwidth:["bandwidth adaptation",true], adaptation_surface:["surface adaptation",false], gamut_compress:["gamut compression",true],
+  scan_black_correction:["black point correction",false], scan_white_correction:["white point correction",false] };
+const E = { diffusion_filter_family:["diffusion filter type","black pro-mist"], print_diffusion_filter_family:["print diffusion filter type","black pro-mist"] };
+const PAGES = [
+  ["film", null, [["exposure",["exposure_ev","push_pull_stops"],null,false],
+    ["chemistry",["development_min","film_gamma_factor","film_gamma_factor_fast","film_gamma_factor_slow","film_developer_exhaustion"],null,true],
+    ["DIR couplers",["couplers_amount","couplers_inhibition_same","couplers_inhibition_inter","couplers_diffusion_um","couplers_tail_um","couplers_tail_weight"],null,true],
+    ["diffusion",["diffusion_filter_family","diffusion_strength","diffusion_scale","diffusion_warmth"],"diffusion_on",true],
+    ["advanced",["adaptation_bandwidth","adaptation_surface","gamut_compress"],null,true]]],
+  ["print", null, [["exposure",["print_exposure_ev","print_auto_exposure","print_contrast"],null,false],
+    ["filtration",["filter_m","filter_y"],null,false],
+    ["chemistry",["print_development_min","print_gamma_r","print_gamma_g","print_gamma_b"],null,true],
+    ["preflash",["preflash_exposure","preflash_m_shift","preflash_y_shift"],null,true],
+    ["diffusion",["print_diffusion_filter_family","print_diffusion_strength","print_diffusion_scale","print_diffusion_warmth"],"print_diffusion_on",true]]],
+  ["grain", "grain_on", [["emulsion",["grain_granularity","grain_amount","grain_uniformity","grain_sublayer_scale","grain_density_min"],null,false],
+    ["texture",["grain_blur","grain_dye_cloud","grain_usm_sigma","grain_usm_amount"],null,true]]],
+  ["halation", "halation_on", [["scatter",["scatter_amount","scatter_scale"],null,false],["halation",["halation_amount","halation_scale"],null,false],
+    ["highlight boost",["boost_ev","boost_range","protect_ev"],null,true]]],
+  ["scanner", null, [["output",["output_luminance_boost","output_scale"],null,false],["sharpness",["scan_blur","scan_usm_sigma","scan_usm_amount"],null,false],
+    ["glare",["glare_percent"],null,true],["black and white point",["scan_black_correction","scan_black_level","scan_white_correction","scan_white_level"],null,true]]],
+];
+const FORMATS = ["half-frame","35mm","6x6","6x7","6x9","4x5","8x10","Super 8","16mm","Super 16","Super 35","VistaVision","65mm 5-perf","IMAX 15-perf","custom"];
+const values = {}; for (const k in F) values[k] = F[k][3]; for (const k in B) values[k] = B[k][1];
+values.exposure_ev = 0.35; values.grain_amount = 0.8;
+
+// ---- builders ---------------------------------------------------------------
+const h = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+function fmt(k, v) { const f = F[k]; const bip = f[4] < 0 && f[5] > 0; return (bip && v > 0 ? "+" : "") + v.toFixed(f[6]) + f[7]; }
+
+function slider(k, enabled = true) {
+  const f = F[k]; const el = h("div", "slider" + (enabled ? "" : " disabled"));
+  const fill = h("div", "f"), dft = h("div", "dft"), m = h("div", "m");
+  const lbl = h("div", "lbl", `<span>${f[0]}</span><span class="fine"></span><span class="v"></span>`);
+  el.append(fill, dft, m, lbl);
+  const draw = (fine) => {
+    const v = values[k], lo = Math.max(f[1], Math.min(f[4], v)), hi = Math.min(f[2], Math.max(f[5], v));
+    const fr = x => Math.min(1, Math.max(0, (x - lo) / (hi - lo))) * 100;
+    if (lo < 0 && hi > 0) { const z = fr(0), x = fr(v); fill.style.left = Math.min(z, x) + "%"; fill.style.width = Math.abs(x - z) + "%"; }
+    else { fill.style.left = "0"; fill.style.width = fr(v) + "%"; }
+    m.style.left = fr(v) + "%"; dft.style.left = fr(f[3]) + "%";
+    lbl.querySelector(".v").textContent = fmt(k, v);
+    lbl.querySelector(".fine").textContent = fine && fine < .99 ? "fine ×" + fine.toFixed(2) : "";
+  };
+  draw();
+  if (enabled) {
+    let last = null, lastT = 0;
+    el.addEventListener("pointerdown", e => { last = e.clientX; lastT = e.timeStamp; el.setPointerCapture(e.pointerId); el.classList.add("drag"); });
+    el.addEventListener("pointermove", e => {
+      if (last == null) return;
+      const r = el.getBoundingClientRect(), dx = e.clientX - last, dt = Math.max(1, e.timeStamp - lastT);
+      const away = Math.max(0, e.clientY < r.top ? r.top - e.clientY : e.clientY - r.bottom) / 48;
+      const speed = Math.abs(dx) / dt * 1000; const fine = Math.max(.02, (1 / Math.pow(1 + away, 1.3)) * (speed < 60 ? .25 : 1));
+      const v = values[k], lo = Math.max(f[1], Math.min(f[4], v)), hi = Math.min(f[2], Math.max(f[5], v));
+      values[k] = Math.min(hi, Math.max(lo, v + dx / r.width * (hi - lo) * fine));
+      last = e.clientX; lastT = e.timeStamp; draw(fine); syncAll(k, el);
+    });
+    const end = () => { last = null; el.classList.remove("drag"); draw(); };
+    el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
+    el.addEventListener("dblclick", () => { values[k] = f[3]; draw(); syncAll(k, el); });
+  }
+  el._draw = draw; el.dataset.k = k;
+  return el;
+}
+function syncAll(k, except) { document.querySelectorAll(`.slider[data-k="${k}"]`).forEach(s => { if (s !== except) s._draw(); }); }
+function sw(on) { return h("div", "switch" + (on ? "" : " offs")); }
+function boolRow(k, enabled = true) { const r = h("div", "row boolrow", `<span class="t" style="color:${enabled ? "var(--text)" : "var(--faint)"}">${B[k][0]}</span>`); const s = sw(values[k]); s.onclick = () => { values[k] = !values[k]; rerender(); }; r.append(s); return r; }
+function choice(k) { return h("div", "row choice", `<span>${E[k][0]}</span><span class="v">${E[k][1]}</span><span style="color:var(--dim);margin-left:6px">▾</span>`); }
+function control(k, en) { return F[k] ? slider(k, en) : B[k] ? boolRow(k, en) : E[k] ? choice(k) : h("div"); }
+
+const collapsed = {};
+function spektraPanel(state) {
+  const box = h("div");
+  const stock = (k, v, d) => h("div", "stock row", `<div><div class="k">${k}</div><div class="v">${v}</div>${d ? `<div class="d">${d}</div>` : ""}</div><span class="caret">▾</span>`);
+  box.append(stock("film stock", "Kodak Portra 400", "color negative · ISO 400"), stock("print paper", "auto (film's target print)"));
+  box.append(h("div", "small", "format"));
+  const chips = h("div", "chips"); FORMATS.forEach(f => chips.append(h("div", "fchip" + (f === "35mm" ? " sel" : ""), f))); box.append(chips);
+  const tabs = h("div", "tabs");
+  PAGES.forEach(([t], i) => { const e = h("div", "tab" + (i === state.page ? " sel" : ""), t); e.onclick = () => { state.page = i; rerender(); }; tabs.append(e); });
+  box.append(tabs);
+  const [title, toggle, secs] = PAGES[state.page];
+  if (toggle) box.append(boolRow(toggle));
+  const pageOn = toggle ? values[toggle] : true;
+  secs.forEach(([st, fields, stoggle, coll]) => {
+    const key = title + "/" + st; const isColl = collapsed[key] ?? coll;
+    const head = h("div", "row sec", `<span>${isColl ? "▾" : "▴"}</span><span class="t">${st}</span>`);
+    if (stoggle) { const s = sw(values[stoggle]); s.onclick = ev => { ev.stopPropagation(); values[stoggle] = !values[stoggle]; rerender(); }; head.append(s); }
+    head.onclick = () => { collapsed[key] = !isColl; rerender(); };
+    box.append(head);
+    if (!isColl) { const on = pageOn && (stoggle ? values[stoggle] : true); fields.forEach(k => box.append(control(k, on))); }
+  });
+  return box;
+}
+
+function topbar() {
+  const r = h("div", "row topbar");
+  r.append(h("div", "title", `<div class="t1">DSC01187.ARW</div><div class="t2">ILCE-7RM4 · ISO 400 · 1/125 · f/2.8 · fake engine</div>`));
+  r.append(h("div", "barbtn glyph", "↶"), h("div", "barbtn glyph dis", "↷"), h("div", "barbtn", "history"), h("div", "icon", "⋮"));
+  return r;
+}
+function viewport() {
+  const v = h("div", "viewport"); const c = h("canvas"); v.append(c);
+  const b = h("div", "before", "hold: before");
+  b.onpointerdown = () => { b.classList.add("held"); b.textContent = "before"; v._before = true; paint(c, true); };
+  b.onpointerup = b.onpointerleave = () => { b.classList.remove("held"); b.textContent = "hold: before"; paint(c, false); };
+  v.append(b, h("div", "zoom", "fit · 38 ms")); v._canvas = c; return v;
+}
+function moduleHeader(name, on = true) { const r = h("div", "row mhead", `<span class="name">${name}</span><span class="icon">↻</span>`); r.append(sw(on)); return r; }
+function filmstrip(height) {
+  const f = h("div", "film"); f.style.height = height + "px";
+  for (let i = 1; i <= 8; i++) { const t = h("div", "thumb" + (i === 1 ? " cur" : "")); const c = h("canvas"); c.width = 112; c.height = 76; t.append(c, h("span", "", "DSC0" + (1180 + i * 7) + ".ARW")); f.append(t); requestAnimationFrame(() => paintScene(c, i * 37, false, true)); }
+  return f;
+}
+
+// ---- the procedural scene, same recipe as FakeEngine.buildScene -------------
+function paintScene(c, seed, before, small) {
+  const W = c.width, H = c.height, ctx = c.getContext("2d"), img = ctx.createImageData(W, H), d = img.data;
+  const hue = ((seed & 255) / 255 - .5) * .4;
+  const patches = [[.17,.08,.05],[.55,.30,.22],[.12,.18,.32],[.10,.15,.06],[.25,.22,.45],[.13,.48,.42],[.70,.30,.03],[.07,.10,.40],[.55,.10,.12],[.10,.04,.15],[.35,.50,.05],[.80,.45,.02]];
+  const ev = before ? 0 : values.exposure_ev, gain = Math.pow(2, ev), con = before ? 1.5 : 1.5 * (values.print_contrast || 1);
+  const grain = !before && values.grain_on ? .035 * values.grain_amount * values.grain_granularity : 0;
+  const enc = x => { x = Math.max(0, Math.min(1, x)); return 255 * (x <= .0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - .055); };
+  const tone = x => x <= 0 ? 0 : 1 / (1 + Math.pow(.18 / x, con) * (1 / .18 - 1));
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const u = x / W, v = y / H; let r, g, b; const hz = .55 + .06 * Math.sin(u * 7 + seed * .01);
+    if (v < hz) { const t = v / hz; r = .25 + .35 * t + hue * .2; g = .40 + .25 * t; b = .85 - .25 * t - hue * .2;
+      const dd = (u - .78) ** 2 + (v - .18) ** 2 * 2.25, s = 12 * Math.exp(-dd * 400); r += s; g += s * .95; b += s * .8; }
+    else { const t = (v - hz) / (1 - hz); r = .07 + .05 * t; g = .12 - .04 * t; b = .04; }
+    if (v > .88 && v < .95) { const st = Math.floor(u * 16), gv = .18 * Math.pow(2, -8 + st * 10 / 15); r = g = b = gv; }
+    if (v > .66 && v < .84 && u > .05 && u < .95) { const col = Math.min(5, Math.floor((u - .05) / .9 * 6)), row = v < .75 ? 0 : 1;
+      const lu = ((u - .05) / .9 * 6) % 1, lv = ((v - .66) / .09) % 1; if (lu > .08 && lu < .92 && lv > .1 && lv < .9) [r, g, b] = patches[row * 6 + col]; }
+    // film look: portra-ish desaturation and warmth, as FakeEngine's Look for kodak_portra_400
+    if (!before) { const yl = .2126 * r + .7152 * g + .0722 * b; r = (yl + (r - yl) * .92) * 1.04; g = yl + (g - yl) * .92; b = (yl + (b - yl) * .92) * .96; }
+    r = tone(r * gain); g = tone(g * gain); b = tone(b * gain);
+    if (grain && !small) { const n = (Math.sin(x * 12.9898 + y * 78.233) * 43758.5453 % 1) * grain; r += n; g += n; b += n; }
+    const i = (y * W + x) * 4; d[i] = enc(r); d[i + 1] = enc(g); d[i + 2] = enc(b); d[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+function paint(c, before) {
+  const p = c.parentElement, W = p.clientWidth, H = p.clientHeight, aspect = 1.5;
+  let fw = W, fh = W / aspect; if (fh > H) { fh = H; fw = H * aspect; }
+  const sc = 0.5; // render at half res for speed, as FakeEngine caps preview pixels
+  c.width = W * sc; c.height = H * sc;
+  const off = document.createElement("canvas"); off.width = Math.round(fw * sc); off.height = Math.round(fh * sc);
+  paintScene(off, 1187, before, false);
+  const ctx = c.getContext("2d"); ctx.fillStyle = "#262626"; ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(off, (c.width - off.width) / 2, (c.height - off.height) / 2);
+}
+
+// ---- layouts -------------------------------------------------------------------
+const phoneState = { page: 0 }, tabletState = { page: 2 };
+function buildPhone() {
+  const root = document.getElementById("phone"); root.innerHTML = "";
+  const vp = viewport(); vp.style.flex = "1 1 0";
+  const strip = h("div", "strip");
+  STACK_DISPLAY.forEach(([op, name]) => { const c = h("div", "chip" + (op === "spektrafilm" ? " sel" : ""), `<span class="dot"></span>${name}`); strip.append(c); });
+  const panel = h("div", "panel"); panel.style.flex = "1.15 1 0";
+  panel.append(moduleHeader("spektrafilm")); const sc = h("div", "scroll"); sc.append(spektraPanel(phoneState)); panel.append(sc);
+  root.append(topbar(), vp, strip, panel);
+  requestAnimationFrame(() => paint(vp._canvas, false));
+  requestAnimationFrame(() => strip.querySelector(".sel").scrollIntoView({ inline: "center", block: "nearest" }));
+}
+function buildTablet() {
+  const root = document.getElementById("tablet"); root.innerHTML = "";
+  const body = h("div", "row"); body.style.flex = "1"; body.style.minHeight = "0"; body.style.alignItems = "stretch";
+  const left = h("div", "col"); left.style.flex = "1"; left.style.minWidth = "0";
+  const vp = viewport(); left.append(vp, filmstrip(96));
+  const col = h("div", "modcol");
+  STACK_DISPLAY.forEach(([op, name, group]) => {
+    if (op === "spektrafilm") { const ex = h("div", "expanded"); ex.append(moduleHeader(name)); const b = h("div"); b.style.padding = "4px 12px 24px"; b.append(spektraPanel(tabletState)); ex.append(b); col.append(ex); }
+    else col.append(h("div", "row modrow", `<span class="dot"></span><span class="n">${name}</span><span class="g">${group}</span>`));
+  });
+  body.append(left, col); root.append(topbar(), body);
+  requestAnimationFrame(() => paint(vp._canvas, false));
+}
+let scrollKeep = {};
+function rerender() {
+  document.querySelectorAll(".scroll, .modcol").forEach((e, i) => scrollKeep[i] = e.scrollTop);
+  buildPhone(); buildTablet();
+  document.querySelectorAll(".scroll, .modcol").forEach((e, i) => e.scrollTop = scrollKeep[i] || 0);
+}
+buildPhone(); buildTablet();
+let repaintT = null;
+document.addEventListener("pointerup", () => { clearTimeout(repaintT); repaintT = setTimeout(() => document.querySelectorAll(".viewport canvas").forEach(c => paint(c, false)), 30); });
+</script>
+</body>
+</html>

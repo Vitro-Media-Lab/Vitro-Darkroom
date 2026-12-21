@@ -1,0 +1,93 @@
+          %4 = OpExtInstImport "NonSemantic.ClspvReflection.5"
+       %5598 = OpString "sigmoid_loglogistic_per_channel"
+       %5599 = OpString " kernel"
+       %5602 = OpString "in"
+       %5605 = OpString "out"
+       %5608 = OpString "pipe_to_base"
+       %5611 = OpString "base_to_rendering"
+       %5615 = OpString "rendering_to_pipe"
+       %5619 = OpString "width"
+       %5622 = OpString "height"
+       %5625 = OpString "white_target"
+       %5628 = OpString "paper_exp"
+       %5631 = OpString "film_fog"
+       %5634 = OpString "contrast_power"
+       %5639 = OpString "skew_power"
+       %5643 = OpString "hue_preservation"
+       %5647 = OpString "sigmoid_loglogistic_rgb_ratio"
+       %5648 = OpString " kernel"
+       %5650 = OpString "in"
+       %5653 = OpString "out"
+       %5656 = OpString "width"
+       %5659 = OpString "height"
+       %5662 = OpString "white_target"
+       %5665 = OpString "black_target"
+       %5668 = OpString "paper_exp"
+       %5671 = OpString "film_fog"
+       %5674 = OpString "contrast_power"
+       %5677 = OpString "skew_power"
+               OpDecorate %3 DescriptorSet 0
+               OpDecorate %3 Binding 0
+               OpDecorate %967 DescriptorSet 1
+               OpDecorate %967 Binding 0
+               OpDecorate %970 DescriptorSet 1
+               OpDecorate %970 Binding 1
+               OpDecorate %974 DescriptorSet 1
+               OpDecorate %974 Binding 2
+               OpDecorate %975 DescriptorSet 1
+               OpDecorate %975 Binding 3
+               OpDecorate %976 DescriptorSet 1
+               OpDecorate %976 Binding 4
+               OpDecorate %13 SpecId 0
+               OpDecorate %14 SpecId 1
+               OpDecorate %15 SpecId 2
+          %9 = OpExtInst %void %4 LiteralSampler %uint_0 %uint_0 %uint_16
+       %5601 = OpExtInst %void %4 Kernel %4895 %5598 %uint_13 %uint_0 %5599
+       %5603 = OpExtInst %void %4 ArgumentInfo %5602
+       %5604 = OpExtInst %void %4 ArgumentSampledImage %5601 %uint_0 %uint_1 %uint_0 %5603
+       %5606 = OpExtInst %void %4 ArgumentInfo %5605
+       %5607 = OpExtInst %void %4 ArgumentStorageImage %5601 %uint_1 %uint_1 %uint_1 %5606
+       %5609 = OpExtInst %void %4 ArgumentInfo %5608
+       %5610 = OpExtInst %void %4 ArgumentStorageBuffer %5601 %uint_10 %uint_1 %uint_2 %5609
+       %5612 = OpExtInst %void %4 ArgumentInfo %5611
+       %5614 = OpExtInst %void %4 ArgumentStorageBuffer %5601 %uint_11 %uint_1 %uint_3 %5612
+       %5616 = OpExtInst %void %4 ArgumentInfo %5615
+       %5618 = OpExtInst %void %4 ArgumentStorageBuffer %5601 %uint_12 %uint_1 %uint_4 %5616
+       %5620 = OpExtInst %void %4 ArgumentInfo %5619
+       %5621 = OpExtInst %void %4 ArgumentPodPushConstant %5601 %uint_2 %uint_0 %uint_4 %5620
+       %5623 = OpExtInst %void %4 ArgumentInfo %5622
+       %5624 = OpExtInst %void %4 ArgumentPodPushConstant %5601 %uint_3 %uint_4 %uint_4 %5623
+       %5626 = OpExtInst %void %4 ArgumentInfo %5625
+       %5627 = OpExtInst %void %4 ArgumentPodPushConstant %5601 %uint_4 %uint_8 %uint_4 %5626
+       %5629 = OpExtInst %void %4 ArgumentInfo %5628
+       %5630 = OpExtInst %void %4 ArgumentPodPushConstant %5601 %uint_5 %uint_12 %uint_4 %5629
+       %5632 = OpExtInst %void %4 ArgumentInfo %5631
+       %5633 = OpExtInst %void %4 ArgumentPodPushConstant %5601 %uint_6 %uint_16 %uint_4 %5632
+       %5635 = OpExtInst %void %4 ArgumentInfo %5634
+       %5638 = OpExtInst %void %4 ArgumentPodPushConstant %5601 %uint_7 %uint_20 %uint_4 %5635
+       %5640 = OpExtInst %void %4 ArgumentInfo %5639
+       %5642 = OpExtInst %void %4 ArgumentPodPushConstant %5601 %uint_8 %uint_24 %uint_4 %5640
+       %5644 = OpExtInst %void %4 ArgumentInfo %5643
+       %5646 = OpExtInst %void %4 ArgumentPodPushConstant %5601 %uint_9 %uint_28 %uint_4 %5644
+       %5649 = OpExtInst %void %4 Kernel %5330 %5647 %uint_10 %uint_0 %5648
+       %5651 = OpExtInst %void %4 ArgumentInfo %5650
+       %5652 = OpExtInst %void %4 ArgumentSampledImage %5649 %uint_0 %uint_1 %uint_0 %5651
+       %5654 = OpExtInst %void %4 ArgumentInfo %5653
+       %5655 = OpExtInst %void %4 ArgumentStorageImage %5649 %uint_1 %uint_1 %uint_1 %5654
+       %5657 = OpExtInst %void %4 ArgumentInfo %5656
+       %5658 = OpExtInst %void %4 ArgumentPodPushConstant %5649 %uint_2 %uint_0 %uint_4 %5657
+       %5660 = OpExtInst %void %4 ArgumentInfo %5659
+       %5661 = OpExtInst %void %4 ArgumentPodPushConstant %5649 %uint_3 %uint_4 %uint_4 %5660
+       %5663 = OpExtInst %void %4 ArgumentInfo %5662
+       %5664 = OpExtInst %void %4 ArgumentPodPushConstant %5649 %uint_4 %uint_8 %uint_4 %5663
+       %5666 = OpExtInst %void %4 ArgumentInfo %5665
+       %5667 = OpExtInst %void %4 ArgumentPodPushConstant %5649 %uint_5 %uint_12 %uint_4 %5666
+       %5669 = OpExtInst %void %4 ArgumentInfo %5668
+       %5670 = OpExtInst %void %4 ArgumentPodPushConstant %5649 %uint_6 %uint_16 %uint_4 %5669
+       %5672 = OpExtInst %void %4 ArgumentInfo %5671
+       %5673 = OpExtInst %void %4 ArgumentPodPushConstant %5649 %uint_7 %uint_20 %uint_4 %5672
+       %5675 = OpExtInst %void %4 ArgumentInfo %5674
+       %5676 = OpExtInst %void %4 ArgumentPodPushConstant %5649 %uint_8 %uint_24 %uint_4 %5675
+       %5678 = OpExtInst %void %4 ArgumentInfo %5677
+       %5679 = OpExtInst %void %4 ArgumentPodPushConstant %5649 %uint_9 %uint_28 %uint_4 %5678
+       %5680 = OpExtInst %void %4 SpecConstantWorkgroupSize %uint_0 %uint_1 %uint_2

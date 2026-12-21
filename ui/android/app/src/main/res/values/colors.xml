@@ -1,0 +1,6 @@
+<resources>
+    <!-- same greys as ui/theme/Theme.kt (Dt.panel, Dt.bar) -->
+    <color name="dt_panel">#FF1C1C1C</color>
+    <color name="dt_bar">#FF181818</color>
+    <color name="ic_launcher_background">#FF202020</color>
+</resources>

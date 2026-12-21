@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 10:45:14 -0500
+Subject: [PATCH 21/23] export: bounded tile edge, shrinking two-line cache and
+ tile-sized highlight reconstruction for tiled exports
+
+---
+ src/develop/pixelpipe_cache.c   |  9 ++++-
+ src/imageio/imageio.c           | 11 +++++--
+ src/imageio/imageio_common.h    |  2 ++
+ src/iop/highlights.c            | 19 +++++++++++
+ src/iop/hlreconstruct/opposed.c | 58 +++++++++++++++++++++++++++++++--
+ 5 files changed, 92 insertions(+), 7 deletions(-)
+
+diff --git a/src/develop/pixelpipe_cache.c b/src/develop/pixelpipe_cache.c
+index 53672781d1..65361e7285 100644
+--- a/src/develop/pixelpipe_cache.c
++++ b/src/develop/pixelpipe_cache.c
+@@ -19,6 +19,7 @@
+ #include "develop/pixelpipe_cache.h"
+ #include "develop/format.h"
+ #include "develop/pixelpipe.h"
++#include "imageio/imageio_common.h"
+ #include "libs/lib.h"
+ #include "libs/colorpicker.h"
+ #include <stdlib.h>
+@@ -332,7 +333,13 @@ gboolean dt_dev_pixelpipe_cache_get(dt_dev_pixelpipe_t *pipe,
+   // Check both for free and non-matching (and grow or shrink buffer).
+   const int cline = _get_cacheline(pipe);
+ 
+-  if(((cache->entries == DT_PIPECACHE_MIN) && (cache->size[cline] < size))
++  /* A tiled export of a raw runs its first modules on the whole sensor (highlight reconstruction
++     needs it) and everything after on one tile. Its two lines would stay at the size of the whole
++     sensor (61 MP: 244 MB each) for the heavy modules that follow, so here they also shrink. */
++  const gboolean tile_shrink = dt_imageio_export_tile_pipe == (const void *)pipe
++                               && cache->entries == DT_PIPECACHE_MIN
++                               && cache->size[cline] > 2 * size;
++  if(((cache->entries == DT_PIPECACHE_MIN) && (cache->size[cline] < size || tile_shrink))
+      || ((cache->entries > DT_PIPECACHE_MIN) && (cache->size[cline] != size)))
+   {
+     dt_free_align(cache->data[cline]);
+diff --git a/src/imageio/imageio.c b/src/imageio/imageio.c
+index b97c721642..2acacd239a 100644
+--- a/src/imageio/imageio.c
++++ b/src/imageio/imageio.c
+@@ -1126,8 +1126,7 @@ static size_t _export_region_cost(dt_dev_pixelpipe_t *pipe,
+    image, where the modules' margins are largest. Preferred: the largest tile on which no module
+    needs darktable's own (module level) tiling, which inside a tile would repeat every large
+    margin (spektrafilm's halation) once more per sub-tile; when that tile would be very small,
+-   the largest tile within the budget. A part of the cost does not shrink with the tile (opposed
+-   highlights reads the whole raw): tiles are never smaller than 256 px. */
++   the largest tile within the budget; never larger than dt_imageio_export_tile_max. */
+ static int _export_tile_size(dt_dev_pixelpipe_t *pipe, const int w, const int h, const double scale)
+ {
+   const size_t budget = dt_imageio_export_tile_mem;
+@@ -1151,7 +1150,12 @@ static int _export_tile_size(dt_dev_pixelpipe_t *pipe, const int w, const int h,
+       fits = need[k] <= MAX(avail, fixed_need[k] + fixed_need[k] / 8);
+     if(fits) t_fit = t;
+   }
+-  const int tile = t_fit >= 768 ? t_fit : t_budget ? t_budget : 256;
++  int tile = t_fit >= 768 ? t_fit : t_budget ? t_budget : 256;
++  /* What the modules declare for their own buffers is sized against darktable's available
++     memory, which is never under 512 MB (a 4 GB phone: 740 MB for one module, on top of the
++     rest). The working memory of the heavy modules grows with the tile's area, so embedders
++     on small devices also give a largest tile edge. */
++  if(dt_imageio_export_tile_max > 0) tile = MIN(tile, MAX(512, dt_imageio_export_tile_max));
+   dt_print(DT_DEBUG_PERF, "[dt_imageio_export] tile edge %d (within budget %d, no module tiling %d)",
+            tile, t_budget, t_fit);
+   return tile;
+@@ -1208,6 +1212,7 @@ typedef struct _export_tiles_t
+ } _export_tiles_t;
+ 
+ dt_imageio_export_row_fn dt_imageio_export_row_source = NULL;
++int dt_imageio_export_tile_max = 0;
+ void *dt_imageio_export_row_ctx = NULL;
+ 
+ /* render tile row j into dst, whose first row is output row row0 */
+diff --git a/src/imageio/imageio_common.h b/src/imageio/imageio_common.h
+index daa1643922..3c21a82991 100644
+--- a/src/imageio/imageio_common.h
++++ b/src/imageio/imageio_common.h
+@@ -121,6 +121,8 @@ extern gboolean dt_imageio_ldr_8bit;
+ /* > 0 (embedders): exports whose largest module needs more than this many bytes for its
+    input and output run the pipe on tiles of the output (see imageio.c) */
+ extern size_t dt_imageio_export_tile_mem;
++/* largest tile edge of a tiled export in px, 0: no limit */
++extern int dt_imageio_export_tile_max;
+ /* tiled exports of formats that can write as they go: while set (during write_image), the
+    format takes its 8 bit RGBA rows from here, top to bottom, instead of from its input buffer.
+    NULL from the source: the export failed or was stopped. */
+diff --git a/src/iop/highlights.c b/src/iop/highlights.c
+index 54577e0e49..c522a75d13 100644
+--- a/src/iop/highlights.c
++++ b/src/iop/highlights.c
+@@ -39,6 +39,7 @@
+ #include "develop/noise_generator.h"
+ #include "develop/tiling.h"
+ #include "develop/masks.h"
++#include "imageio/imageio_common.h"
+ #include "gui/accelerators.h"
+ #include "gui/gtk.h"
+ 
+@@ -407,6 +408,24 @@ void modify_roi_in(dt_iop_module_t *self,
+     roi_in->width /= roi_out->scale;
+     roi_in->height /= roi_out->scale;
+   }
++  else if(d->mode == DT_IOP_HIGHLIGHTS_OPPOSED
++          && _tile_opp_ready(piece)
++          && !dt_iop_is_raster_mask_used(self, BLEND_RASTER_ID))
++  {
++    /* a later tile of a tiled export: the chrominance correction of the whole image is known
++       from the first tile, what is left only looks at a pixel's neighbours. The tile's part of
++       the sensor with a margin, starting at a multiple of 24 px so the colour filter pattern
++       (Bayer: the filter word repeats every 8 rows and 2 columns, X-Trans every 6) reads the
++       same from the buffer's origin. */
++    const int m = 24;
++    const int x0 = MAX(0, (roi_out->x - m) / 24 * 24), y0 = MAX(0, (roi_out->y - m) / 24 * 24);
++    const int x1 = MIN(piece->buf_in.width, roi_out->x + roi_out->width + m);
++    const int y1 = MIN(piece->buf_in.height, roi_out->y + roi_out->height + m);
++    roi_in->x = x0;
++    roi_in->y = y0;
++    roi_in->width = x1 - x0;
++    roi_in->height = y1 - y0;
++  }
+   else
+   {
+     // We require the correct (full-image-data) expansion with a defined scale for all pixelpipes for proper
+diff --git a/src/iop/hlreconstruct/opposed.c b/src/iop/hlreconstruct/opposed.c
+index 3139d29c43..1a5f53150b 100644
+--- a/src/iop/hlreconstruct/opposed.c
++++ b/src/iop/hlreconstruct/opposed.c
+@@ -235,6 +235,32 @@ static void _process_linear_opposed(dt_iop_module_t *self,
+   }
+ }
+ 
++/* Tiled exports (dt_imageio_export_tile_pipe): the chrominance correction is a property of the
++   whole image. The first tile is processed with the whole sensor as input and leaves the
++   correction here; the tiles after it then only need their own part of the sensor (see
++   modify_roi_in in highlights.c), not 244 MB of input and of white balanced data per tile for a
++   61 MP raw. Valid for the pipe and settings it was computed with, and never for a first tile. */
++static struct
++{
++  const void *pipe;
++  dt_hash_t hash;
++  dt_aligned_pixel_t chroma;
++  gboolean clipped;
++} _tile_opp = { NULL, 0, { 0.0f, 0.0f, 0.0f, 0.0f }, FALSE };
++
++static gboolean _tile_opp_ready(dt_dev_pixelpipe_iop_t *piece)
++{
++  // Bayer sensors only (X-Trans keeps the whole sensor per tile); DT_HL_TILE_WHOLE=1 turns it off
++  static int off = -1;
++  if(off < 0) off = g_getenv("DT_HL_TILE_WHOLE") != NULL;
++  if(off || piece->filters == 9u || piece->filters == 0) return FALSE;
++  return dt_imageio_export_tile_pipe
++         && dt_imageio_export_tile_pipe == (const void *)piece->pipe
++         && dt_imageio_export_tile > 0
++         && _tile_opp.pipe == (const void *)piece->pipe
++         && _tile_opp.hash == _opposed_hash(piece);
++}
++
+ static float *_process_opposed(dt_iop_module_t *self,
+                                dt_dev_pixelpipe_iop_t *piece,
+                                const float *const input,
+@@ -288,6 +314,22 @@ static float *_process_opposed(dt_iop_module_t *self,
+     dt_iop_gui_leave_critical_section(self);
+   }
+ 
++  const gboolean tiled = dt_imageio_export_tile_pipe && dt_imageio_export_tile_pipe == (const void *)pipe;
++  if(!is_hashed && _tile_opp_ready(piece))
++  {
++    for_three_channels(c)
++      chrominance[c] = _tile_opp.chroma[c];
++    unclipped = !_tile_opp.clipped;
++    is_hashed = TRUE;
++  }
++  // the part of the sensor in the input: all of it, except for the later tiles of a tiled export
++  const gboolean whole = roi_in->x == 0 && roi_in->y == 0
++                         && roi_in->width >= piece->buf_in.width && roi_in->height >= piece->buf_in.height;
++  if(!is_hashed && !whole)
++    dt_print_pipe(DT_DEBUG_ALWAYS,
++                "opposed chroma", piece->pipe, self, DT_DEVICE_CPU, roi_in, roi_out,
++                "not available for a part of the image, no chrominance correction");
++
+   if(is_hashed && unclipped)
+   {
+     dt_print_pipe(DT_DEBUG_PIPE | DT_DEBUG_VERBOSE,
+@@ -297,7 +339,7 @@ static float *_process_opposed(dt_iop_module_t *self,
+     return NULL;
+   }
+ 
+-  if(!is_hashed)
++  if(!is_hashed && whole)
+   {
+     char *mask = dt_calloc_aligned(3 * msize);
+     char *omask = dt_alloc_aligned(3 * msize);
+@@ -381,6 +423,14 @@ static float *_process_opposed(dt_iop_module_t *self,
+           chrominance[c] = (cnts[c] > 100) ? (float)(sums[c] / (double)cnts[c]) : 0.0f;
+       }
+ 
++      if(tiled)
++      {
++        for_three_channels(c)
++          _tile_opp.chroma[c] = chrominance[c];
++        _tile_opp.clipped = anyclipped;
++        _tile_opp.hash = opphash;
++        _tile_opp.pipe = (const void *)pipe;
++      }
+       if(self->dev->gui_attached && g && fullpipe)
+       {
+         dt_iop_gui_enter_critical_section(self);
+@@ -435,8 +485,10 @@ static float *_process_opposed(dt_iop_module_t *self,
+     for(size_t col = 0; col < roi_out->width; col++)
+     {
+       const size_t odx = row * roi_out->width + col;
+-      const size_t irow = row + roi_out->y;
+-      const size_t icol = col + roi_out->x;
++      // in the input buffer, which starts at the sensor's origin except for the later tiles of
++      // a tiled export (there at a multiple of the colour filter's period, see modify_roi_in)
++      const size_t irow = row + roi_out->y - roi_in->y;
++      const size_t icol = col + roi_out->x - roi_in->x;
+       const size_t ix = irow * roi_in->width + icol;
+       float oval = 0.0f;
+       if(irow < iheight && icol < iwidth)

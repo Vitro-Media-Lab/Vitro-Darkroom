@@ -1,0 +1,377 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 00:23:06 -0500
+Subject: [PATCH 20/23] export: tiled JPEG exports are written as they render
+ (no full output buffer, no optimized-coding buffer)
+
+---
+ src/imageio/format/jpeg.c    |  27 ++++-
+ src/imageio/imageio.c        | 215 ++++++++++++++++++++++++++---------
+ src/imageio/imageio_common.h |   6 +
+ 3 files changed, 192 insertions(+), 56 deletions(-)
+
+diff --git a/src/imageio/format/jpeg.c b/src/imageio/format/jpeg.c
+index 3f73e132c9..a8b0c996a6 100644
+--- a/src/imageio/format/jpeg.c
++++ b/src/imageio/format/jpeg.c
+@@ -210,7 +210,11 @@ int write_image(dt_imageio_module_data_t *jpg_tmp,
+   if(jpg->quality < 80) jpg->cinfo.smoothing_factor = 20;
+   if(jpg->quality < 60) jpg->cinfo.smoothing_factor = 40;
+   if(jpg->quality < 40) jpg->cinfo.smoothing_factor = 60;
+-  jpg->cinfo.optimize_coding = 1;
++  /* optimized Huffman tables make libjpeg keep the whole image's coefficients in memory
++     (about 370 MB for 61 MP) before it writes a byte. Embedders with a memory budget
++     (dt_imageio_export_tile_mem) get the standard tables instead: the file is written as the
++     rows come in, at the cost of a few percent in size. */
++  jpg->cinfo.optimize_coding = dt_imageio_export_tile_mem ? 0 : 1;
+ 
+   // Common part for all subsampling formulas:
+   jpg->cinfo.comp_info[1].h_samp_factor = 1;
+@@ -271,19 +275,36 @@ int write_image(dt_imageio_module_data_t *jpg_tmp,
+ 
+   uint8_t *row = dt_alloc_align_uint8(3 * jpg->global.width);
+   const uint8_t *buf;
++  gboolean stopped = FALSE;
+   while(row && jpg->cinfo.next_scanline < jpg->cinfo.image_height)
+   {
+     JSAMPROW tmp[1];
+-    buf = in + (size_t)jpg->cinfo.next_scanline * jpg->cinfo.image_width * 4;
++    if(dt_imageio_export_row_source)
++    {
++      // a tiled export renders the rows as they are written
++      buf = dt_imageio_export_row_source(dt_imageio_export_row_ctx, jpg->cinfo.next_scanline);
++      if(!buf)
++      {
++        stopped = TRUE;
++        break;
++      }
++    }
++    else
++      buf = in + (size_t)jpg->cinfo.next_scanline * jpg->cinfo.image_width * 4;
+     for(int i = 0; i < jpg->global.width; i++)
+       for(int k = 0; k < 3; k++) row[3 * i + k] = buf[4 * i + k];
+     tmp[0] = row;
+     jpeg_write_scanlines(&(jpg->cinfo), tmp, 1);
+   }
+-  jpeg_finish_compress(&(jpg->cinfo));
++  if(!stopped) jpeg_finish_compress(&(jpg->cinfo));
+   dt_free_align(row);
+   jpeg_destroy_compress(&(jpg->cinfo));
+   fclose(f);
++  if(stopped)
++  {
++    g_unlink(filename);
++    return 1;
++  }
+ 
+   if(exif) dt_exif_write_blob(exif, exif_len, filename, 1);
+ 
+diff --git a/src/imageio/imageio.c b/src/imageio/imageio.c
+index faae3811ec..b97c721642 100644
+--- a/src/imageio/imageio.c
++++ b/src/imageio/imageio.c
+@@ -1157,6 +1157,126 @@ static int _export_tile_size(dt_dev_pixelpipe_t *pipe, const int w, const int h,
+   return tile;
+ }
+ 
++#define DT_EXPORT_STREAM_DONE()                                                                   \
++  do                                                                                             \
++  {                                                                                              \
++    if(!tile_stream) break;                                                                      \
++    dt_imageio_export_row_source = NULL;                                                         \
++    dt_imageio_export_row_ctx = NULL;                                                            \
++    if(tiles_finalscale) tiles_finalscale->enabled = TRUE;                                       \
++    dt_imageio_export_tiles = dt_imageio_export_tile = 0;                                        \
++    dt_imageio_export_tile_pipe = NULL;                                                          \
++    if(tiles.failed)                                                                             \
++    {                                                                                            \
++      dt_print(DT_DEBUG_ALWAYS, "[dt_imageio_export_with_flags] tiled export failed or was stopped"); \
++      res = TRUE;                                                                                \
++    }                                                                                            \
++    /* the rows are written: the pipe's buffers and the full input go before exiv2 loads the */  \
++    /* whole file to add the metadata */                                                         \
++    dt_free_align(buf8);                                                                         \
++    buf8 = NULL;                                                                                 \
++    dt_pthread_mutex_lock(&pipe.backbuf_mutex);                                                  \
++    for(int k = 0; k < pipe.cache.entries; k++)                                                  \
++    {                                                                                            \
++      dt_free_align(pipe.cache.data[k]);                                                         \
++      pipe.cache.data[k] = NULL;                                                                 \
++      pipe.cache.size[k] = 0;                                                                    \
++      pipe.cache.hash[k] = DT_INVALID_HASH;                                                      \
++    }                                                                                            \
++    pipe.cache.allmem = 0;                                                                       \
++    pipe.backbuf = NULL;                                                                         \
++    dt_pthread_mutex_unlock(&pipe.backbuf_mutex);                                                \
++    if(!scaled_input && dt_imageio_export_input_mip == DT_MIPMAP_FULL)                           \
++    {                                                                                            \
++      dt_mipmap_cache_release(&buf);                                                             \
++      dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);                                      \
++    }                                                                                            \
++  } while(0)
++
++/* one row of tiles of a tiled export */
++typedef struct _export_tiles_t
++{
++  dt_dev_pixelpipe_t *pipe;
++  dt_develop_t *dev;
++  double scale;
++  int bpp, width, height, tw, th, nx, ny, margin;
++  gboolean display_byteorder;
++  // streamed (format pulls its rows, see dt_imageio_export_row_source): the tile row at hand
++  uint8_t *strip;
++  int cur;
++  gboolean failed;
++} _export_tiles_t;
++
++dt_imageio_export_row_fn dt_imageio_export_row_source = NULL;
++void *dt_imageio_export_row_ctx = NULL;
++
++/* render tile row j into dst, whose first row is output row row0 */
++static gboolean _export_tile_row(_export_tiles_t *t, const int j, uint8_t *dst, const int row0)
++{
++  for(int i = 0; i < t->nx; i++)
++  {
++    dt_imageio_export_tile = j * t->nx + i;
++    const int cx = i * t->tw, cy = j * t->th;
++    const int cw = MIN(t->tw, t->width - cx), ch = MIN(t->th, t->height - cy);
++    if(cw <= 0 || ch <= 0) continue;
++    const int x0 = MAX(0, cx - t->margin), y0 = MAX(0, cy - t->margin);
++    const int x1 = MIN(t->width, cx + cw + t->margin), y1 = MIN(t->height, cy + ch + t->margin);
++    const int w = x1 - x0, h = y1 - y0;
++    dt_dev_pixelpipe_t *pipe = t->pipe;
++    const gboolean perr = dt_dev_pixelpipe_process_no_gamma(pipe, t->dev, x0, y0, w, h, t->scale);
++    if(perr || !pipe->backbuf || pipe->backbuf_width != w || pipe->backbuf_height != h
++       || dt_atomic_get_int(&pipe->shutdown) > DT_DEV_PIXELPIPE_PROCESSING)
++    {
++      dt_print(DT_DEBUG_ALWAYS, "[dt_imageio_export] tile %d,%d %dx%d failed: err %d backbuf %p %dx%d shutdown %d",
++               x0, y0, w, h, perr, pipe->backbuf, pipe->backbuf_width, pipe->backbuf_height,
++               dt_atomic_get_int(&pipe->shutdown));
++      return FALSE;
++    }
++    const float *const in = (const float *)pipe->backbuf;
++    const int bpp = t->bpp, width = t->width;
++    const gboolean display_byteorder = t->display_byteorder;
++    DT_OMP_FOR()
++    for(int y = 0; y < ch; y++)
++    {
++      const float *row = in + 4 * ((size_t)(cy - y0 + y) * w + (cx - x0));
++      const size_t o = (size_t)(cy - row0 + y) * width + cx;
++      if(bpp == 8)
++        dt_display_to_8bit_pixels(row, dst + 4 * o, cw, display_byteorder);
++      else if(bpp == 16)
++      {
++        uint16_t *out16 = (uint16_t *)dst + 4 * o;
++        for(int x = 0; x < cw; x++)
++        {
++          for(int c = 0; c < 3; c++)
++            out16[4 * x + c] = roundf(CLAMP(row[4 * x + c] * 0xffff, 0, 0xffff));
++          out16[4 * x + 3] = 0;
++        }
++      }
++      else
++        memcpy((float *)dst + 4 * o, row, sizeof(float) * 4 * cw);
++    }
++  }
++  return TRUE;
++}
++
++/* dt_imageio_export_row_source of a streamed tiled export: rows are asked for top to bottom */
++static const uint8_t *_export_pull_row(void *ctx, const int y)
++{
++  _export_tiles_t *t = ctx;
++  if(t->failed || y < 0 || y >= t->height) return NULL;
++  const int j = y / t->th;
++  if(j != t->cur)
++  {
++    if(!_export_tile_row(t, j, t->strip, j * t->th))
++    {
++      t->failed = TRUE;
++      return NULL;
++    }
++    t->cur = j;
++  }
++  return t->strip + (size_t)4 * (y - j * t->th) * t->width;
++}
++
+ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+                                       const char *filename,
+                                       dt_imageio_module_format_t *format,
+@@ -1486,12 +1606,21 @@ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+   const int tile = (thumbnail_export || layers || demosaic_scales) ? 0
+                    : _export_tile_size(&pipe, processed_width, processed_height, scale);
+   uint8_t *tiled_out = NULL;
++  /* 8 bit JPEG: the writer pulls its rows while it writes (dt_imageio_export_row_source), tile
++     row by tile row, so the whole output is never in memory (61 MP: 244 MB less). */
++  const gboolean tile_stream = tile > 0 && bpp == 8 && !strcmp(format->mime(format_params), "image/jpeg");
++  _export_tiles_t tiles = { 0 };
++  dt_dev_pixelpipe_iop_t *tiles_finalscale = NULL;
+   if(tile > 0)
+   {
+     const int margin = DT_EXPORT_TILE_MARGIN;
+-    const int nx = (processed_width + tile - 1) / tile, ny = (processed_height + tile - 1) / tile;
++    /* streamed: one row of tiles is in memory at a time, so tiles no larger than 2048 px keep
++       that row small (61 MP: 61 MB). Not thin full width strips: every tile is processed with
++       its margins, and modules with a large one (spektrafilm's halation) then cost far more. */
++    const int tedge = tile_stream ? MIN(tile, 2048) : tile;
++    const int nx = (processed_width + tedge - 1) / tedge, ny = (processed_height + tedge - 1) / tedge;
+     const int tw = (processed_width + nx - 1) / nx, th = (processed_height + ny - 1) / ny;
+-    const size_t px = (size_t)processed_width * processed_height;
++    const size_t px = (size_t)processed_width * (tile_stream ? th : processed_height);
+     const size_t obpp = bpp == 8 ? 4 : bpp == 16 ? 4 * sizeof(uint16_t) : 4 * sizeof(float);
+     tiled_out = dt_alloc_aligned(px * obpp);
+     if(!tiled_out)
+@@ -1500,66 +1629,33 @@ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+       goto error;
+     }
+     dt_print(DT_DEBUG_PERF,
+-             "[dt_imageio_export] %ix%i in %ix%i tiles of %ix%i (margin %i)",
+-             processed_width, processed_height, nx, ny, tw, th, margin);
+-    dt_dev_pixelpipe_iop_t *finalscale = NULL;
++             "[dt_imageio_export] %ix%i in %ix%i tiles of %ix%i (margin %i)%s",
++             processed_width, processed_height, nx, ny, tw, th, margin, tile_stream ? ", streamed" : "");
+     if(!hq_process)
+       for(const GList *nodes = g_list_last(pipe.nodes); nodes; nodes = g_list_previous(nodes))
+       {
+         dt_dev_pixelpipe_iop_t *node = nodes->data;
+         if(dt_iop_module_is_finalscale(node->module))
+         {
+-          finalscale = node;
++          tiles_finalscale = node;
+           break;
+         }
+       }
+-    if(finalscale) finalscale->enabled = FALSE;
++    if(tiles_finalscale) tiles_finalscale->enabled = FALSE;
+     dt_imageio_export_tiles = nx * ny;
+     dt_imageio_export_tile_pipe = &pipe;
++    tiles = (_export_tiles_t){ .pipe = &pipe, .dev = &dev, .scale = scale, .bpp = bpp,
++                               .width = processed_width, .height = processed_height,
++                               .tw = tw, .th = th, .nx = nx, .ny = ny, .margin = margin,
++                               .display_byteorder = display_byteorder,
++                               .strip = tiled_out, .cur = -1, .failed = FALSE };
++  }
++  if(tile > 0 && !tile_stream)
++  {
+     gboolean failed = FALSE;
+-    for(int j = 0; j < ny && !failed; j++)
+-      for(int i = 0; i < nx && !failed; i++)
+-      {
+-        dt_imageio_export_tile = j * nx + i;
+-        const int cx = i * tw, cy = j * th;
+-        const int cw = MIN(tw, processed_width - cx), ch = MIN(th, processed_height - cy);
+-        if(cw <= 0 || ch <= 0) continue;
+-        const int x0 = MAX(0, cx - margin), y0 = MAX(0, cy - margin);
+-        const int x1 = MIN(processed_width, cx + cw + margin), y1 = MIN(processed_height, cy + ch + margin);
+-        const int w = x1 - x0, h = y1 - y0;
+-        const gboolean perr = dt_dev_pixelpipe_process_no_gamma(&pipe, &dev, x0, y0, w, h, scale);
+-        if(perr || !pipe.backbuf || pipe.backbuf_width != w || pipe.backbuf_height != h
+-           || dt_atomic_get_int(&pipe.shutdown) > DT_DEV_PIXELPIPE_PROCESSING)
+-        {
+-          dt_print(DT_DEBUG_ALWAYS, "[dt_imageio_export] tile %d,%d %dx%d failed: err %d backbuf %p %dx%d shutdown %d",
+-                   x0, y0, w, h, perr, pipe.backbuf, pipe.backbuf_width, pipe.backbuf_height,
+-                   dt_atomic_get_int(&pipe.shutdown));
+-          failed = TRUE;
+-          break;
+-        }
+-        const float *const in = (const float *)pipe.backbuf;
+-        DT_OMP_FOR()
+-        for(int y = 0; y < ch; y++)
+-        {
+-          const float *row = in + 4 * ((size_t)(cy - y0 + y) * w + (cx - x0));
+-          const size_t o = (size_t)(cy + y) * processed_width + cx;
+-          if(bpp == 8)
+-            dt_display_to_8bit_pixels(row, tiled_out + 4 * o, cw, display_byteorder);
+-          else if(bpp == 16)
+-          {
+-            uint16_t *out16 = (uint16_t *)tiled_out + 4 * o;
+-            for(int x = 0; x < cw; x++)
+-            {
+-              for(int c = 0; c < 3; c++)
+-                out16[4 * x + c] = roundf(CLAMP(row[4 * x + c] * 0xffff, 0, 0xffff));
+-              out16[4 * x + 3] = 0;
+-            }
+-          }
+-          else
+-            memcpy((float *)tiled_out + 4 * o, row, sizeof(float) * 4 * cw);
+-        }
+-      }
+-    if(finalscale) finalscale->enabled = TRUE;
++    for(int j = 0; j < tiles.ny && !failed; j++)
++      failed = !_export_tile_row(&tiles, j, tiled_out, 0);
++    if(tiles_finalscale) tiles_finalscale->enabled = TRUE;
+     dt_imageio_export_tiles = dt_imageio_export_tile = 0;
+     dt_imageio_export_tile_pipe = NULL;
+     if(failed)
+@@ -1588,6 +1684,10 @@ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+       dt_mipmap_cache_evict_at_size(imgid, DT_MIPMAP_FULL);
+     }
+   }
++  else if(tile_stream)
++  {
++    // processed while the format module writes
++  }
+   else if(hq_process)
+   {
+     /*
+@@ -1708,6 +1808,11 @@ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+     md_flags_set = metadata ? (metadata->flags & meta_all) == meta_all : FALSE;
+   }
+ 
++  if(tile_stream)
++  {
++    dt_imageio_export_row_ctx = &tiles;
++    dt_imageio_export_row_source = _export_pull_row;
++  }
+   if(!ignore_exif && md_flags_set)
+   {
+     uint8_t *exif_profile = NULL; // Exif data should be 65536 bytes
+@@ -1728,17 +1833,20 @@ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+        tiff.c makes itself (exiv2 rewrites the whole file in memory: 300 MB for a 50 MP TIFF16,
+        on top of the 400 MB buffer otherwise) */
+     const gboolean late_exif = tiled_out && exif_profile
+-                               && !strcmp(format->mime(format_params), "image/tiff");
++                               && (tile_stream || !strcmp(format->mime(format_params), "image/tiff"));
+     res = (format->write_image(format_params, filename, outbuf, icc_type,
+                               icc_filename, late_exif ? NULL : exif_profile,
+                               late_exif ? 0 : length, imgid,
+                               num, total, &pipe, export_masks)) != 0;
++    DT_EXPORT_STREAM_DONE();
+     if(late_exif && !res)
+     {
+       dt_free_align(buf8);
+       buf8 = NULL;
+-      const int compressed = dt_conf_get_int("plugins/imageio/format/tiff/compress") > 0;
+-      res = dt_exif_write_blob(exif_profile, length, filename, compressed) != 1;
++      // jpeg.c passes 1 for its own call
++      const int compressed = tile_stream ? 1 : dt_conf_get_int("plugins/imageio/format/tiff/compress") > 0;
++      const int wrote = dt_exif_write_blob(exif_profile, length, filename, compressed);
++      if(!tile_stream) res = wrote != 1;
+     }
+ 
+     free(exif_profile);
+@@ -1748,6 +1856,7 @@ gboolean dt_imageio_export_with_flags(const dt_imgid_t imgid,
+     res = (format->write_image(format_params, filename, outbuf, icc_type,
+                               icc_filename, NULL, 0, imgid, num, total,
+                               &pipe, export_masks)) != 0;
++    DT_EXPORT_STREAM_DONE();
+   }
+   dt_free_align(buf8);
+ 
+diff --git a/src/imageio/imageio_common.h b/src/imageio/imageio_common.h
+index d9c29a2dd4..daa1643922 100644
+--- a/src/imageio/imageio_common.h
++++ b/src/imageio/imageio_common.h
+@@ -121,6 +121,12 @@ extern gboolean dt_imageio_ldr_8bit;
+ /* > 0 (embedders): exports whose largest module needs more than this many bytes for its
+    input and output run the pipe on tiles of the output (see imageio.c) */
+ extern size_t dt_imageio_export_tile_mem;
++/* tiled exports of formats that can write as they go: while set (during write_image), the
++   format takes its 8 bit RGBA rows from here, top to bottom, instead of from its input buffer.
++   NULL from the source: the export failed or was stopped. */
++typedef const uint8_t *(*dt_imageio_export_row_fn)(void *ctx, const int y);
++extern dt_imageio_export_row_fn dt_imageio_export_row_source;
++extern void *dt_imageio_export_row_ctx;
+ /* tiled export in flight: number of tiles and the tile being processed (progress), and its
+    pipe (finalscale then resamples each tile in place, as for darktable's own tiling) */
+ extern int dt_imageio_export_tiles, dt_imageio_export_tile;

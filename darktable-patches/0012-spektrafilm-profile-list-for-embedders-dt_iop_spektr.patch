@@ -1,0 +1,152 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dtandroid <dtandroid@localhost>
+Date: Mon, 14 Dec 2026 11:06:30 -0500
+Subject: [PATCH 12/23] spektrafilm: profile list for embedders
+ (dt_iop_spektrafilm_profiles_json)
+
+Exports the film/paper list the GUI comboboxes build (scan, hash, names, sort, groups) as JSON so an embedder's UI lists the same stocks with the same film_hash/paper_hash values. Adds sf_profile_use() for the still/cine field.
+---
+ src/common/spektra_sim.c |  1 +
+ src/common/spektra_sim.h |  1 +
+ src/iop/spektrafilm.c    | 90 ++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 92 insertions(+)
+
+diff --git a/src/common/spektra_sim.c b/src/common/spektra_sim.c
+index 6f9ae81875..7a9dce4fa4 100644
+--- a/src/common/spektra_sim.c
++++ b/src/common/spektra_sim.c
+@@ -1648,6 +1648,7 @@ const char *sf_profile_stage(const sf_profile_t *p) { return p->stage; }
+ const char *sf_profile_type(const sf_profile_t *p) { return p->type; }
+ const char *sf_profile_target_print(const sf_profile_t *p) { return p->target_print; }
+ const char *sf_profile_channel_model(const sf_profile_t *p) { return p->channel_model; }
++const char *sf_profile_use(const sf_profile_t *p) { return p->use; }
+ int sf_profile_dev_times(const sf_profile_t *p,
+                          double *out,
+                          int maxn)
+diff --git a/src/common/spektra_sim.h b/src/common/spektra_sim.h
+index c7a3252852..3930795450 100644
+--- a/src/common/spektra_sim.h
++++ b/src/common/spektra_sim.h
+@@ -466,6 +466,7 @@ const char *sf_profile_stage(const sf_profile_t *p);        /* "filming" / "prin
+ const char *sf_profile_type(const sf_profile_t *p);         /* "negative" / "positive" */
+ const char *sf_profile_target_print(const sf_profile_t *p); /* may be NULL */
+ const char *sf_profile_channel_model(const sf_profile_t *p); /* "color" / "bw" / NULL */
++const char *sf_profile_use(const sf_profile_t *p);           /* "still" / "cine" / NULL */
+ /* Copies out the development times this stock is characterised at, in minutes,
+  * and returns how many there are (0 when it has no family). */
+ int sf_profile_dev_times(const sf_profile_t *p,
+diff --git a/src/iop/spektrafilm.c b/src/iop/spektrafilm.c
+index f99d04e8bf..48116ed851 100644
+--- a/src/iop/spektrafilm.c
++++ b/src/iop/spektrafilm.c
+@@ -426,6 +426,7 @@ typedef struct sf_prof_entry_t
+   int n_dev;
+   double dev_times[SF_MAX_DEV_TIMES];
+   uint32_t hash;
++  char use[16];      /* info.use: "still" / "cine" ("" when the pack does not say) */
+ } sf_prof_entry_t;
+ 
+ typedef struct dt_iop_spektrafilm_gui_data_t
+@@ -1379,6 +1380,8 @@ static GList *_scan_profiles(const char *packdir)
+     _shorten_name(e->name, sizeof e->name);
+     const char *cm = sf_profile_channel_model(prof);
+     e->bw = (cm && !strcmp(cm, "bw"));
++    const char *use = sf_profile_use(prof);
++    if(use) g_strlcpy(e->use, use, sizeof e->use);
+     e->n_dev = sf_profile_dev_times(prof, e->dev_times, SF_MAX_DEV_TIMES);
+     e->hash = _name_hash(e->stock);
+     sf_profile_free(prof);
+@@ -1404,6 +1407,93 @@ static GList *_scan_profiles(const char *packdir)
+   return list;
+ }
+ 
++/* ---------------------------------------------------------------------- */
++/* profile list for embedders (dtandroid)                                 */
++/* ---------------------------------------------------------------------- */
++
++static void _json_str(GString *s, const char *v)
++{
++  g_string_append_c(s, '"');
++  for(const unsigned char *c = (const unsigned char *)(v ? v : ""); *c; c++)
++  {
++    if(*c == '"' || *c == '\\') g_string_append_printf(s, "\\%c", *c);
++    else if(*c < 0x20) g_string_append_printf(s, "\\u%04x", *c);
++    else g_string_append_c(s, *c);
++  }
++  g_string_append_c(s, '"');
++}
++
++/* Every film and paper profile of every installed pack, scanned, hashed, named
++   and sorted exactly as the GUI's comboboxes list them, for an embedder that
++   builds its own UI. "hash" is the value film_hash / paper_hash take in the
++   params, "group" the combobox section the GUI files the stock under, and
++   "default_pack" the pack a fresh edit (lut_hash 0) resolves to.
++   Returns g_malloc'd JSON; the caller g_free()s it. */
++__attribute__((visibility("default")))
++char *dt_iop_spektrafilm_profiles_json(void)
++{
++  static const char *film_groups[2][2] = { { N_("negative color"), N_("negative monochrome") },
++                                           { N_("positive color"), N_("positive monochrome") } };
++  static const char *paper_groups[2] = { N_("color"), N_("monochrome") };
++  char def[SF_PATH_LEN] = { 0 };
++  _resolve_pack_dir(0, def, sizeof def);
++  GString *s = g_string_new("{\"default_pack\":");
++  _json_str(s, def);
++  g_string_append(s, ",\"packs\":[");
++  GPtrArray *packs = sf_fetch_list_packs();
++  for(guint pi = 0; packs && pi < packs->len; pi++)
++  {
++    const sf_fetch_pack_t *fp = g_ptr_array_index(packs, pi);
++    g_string_append(s, pi ? ",{\"dir\":" : "{\"dir\":");
++    _json_str(s, fp->dir);
++    g_string_append(s, ",\"lut_id\":");
++    _json_str(s, fp->lut_id);
++    g_string_append_printf(s, ",\"lut_hash\":%u,\"hand_installed\":%s,\"profiles\":[", fp->lut_hash,
++                           fp->hand_installed ? "true" : "false");
++    GList *entries = _scan_profiles(fp->dir);
++    int n = 0;
++    for(const GList *l = entries; l; l = l->next)
++    {
++      const sf_prof_entry_t *e = l->data;
++      g_string_append(s, n++ ? ",{\"stock\":" : "{\"stock\":");
++      _json_str(s, e->stock);
++      g_string_append(s, ",\"name\":");
++      _json_str(s, e->name);
++      g_string_append_printf(s, ",\"hash\":%u,\"kind\":\"%s\",\"type\":\"%s\",\"bw\":%s,\"use\":", e->hash,
++                             e->printing ? "paper" : "film", e->positive ? "positive" : "negative",
++                             e->bw ? "true" : "false");
++      _json_str(s, e->use);
++      g_string_append(s, ",\"group\":");
++      _json_str(s, e->printing ? paper_groups[e->bw ? 1 : 0] : film_groups[e->positive ? 1 : 0][e->bw ? 1 : 0]);
++      g_string_append(s, ",\"target_print\":");
++      _json_str(s, e->target_print);
++      g_string_append_printf(s, ",\"target_print_hash\":%u,\"dev_times\":[",
++                             e->target_print[0] ? _name_hash(e->target_print) : 0u);
++      for(int k = 0; k < e->n_dev; k++) g_string_append_printf(s, k ? ",%g" : "%g", e->dev_times[k]);
++      g_string_append(s, "]}");
++    }
++    g_list_free_full(entries, g_free);
++    g_string_append(s, "]}");
++  }
++  if(packs) g_ptr_array_unref(packs);
++  g_string_append(s, "],\"tables\":[");
++  GList *tables = _scan_tables();
++  int n = 0;
++  for(const GList *l = tables; l; l = l->next)
++  {
++    const sf_table_entry_t *t = l->data;
++    g_string_append(s, n++ ? ",{\"label\":" : "{\"label\":");
++    _json_str(s, t->label);
++    g_string_append_printf(s, ",\"lut_hash\":%u,\"reflectance\":%s,\"dir\":", t->hash,
++                           t->reflectance ? "true" : "false");
++    _json_str(s, t->dir);
++    g_string_append_c(s, '}');
++  }
++  g_list_free_full(tables, g_free);
++  g_string_append(s, "]}");
++  return g_string_free(s, FALSE);
++}
++
+ /* resolve a profile hash to its stock name. hash 0 -> default:
+    for films the first filming stock, for papers prefer the film's
+    target_print. Returns false when nothing matches. */

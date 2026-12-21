@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: android-native <an@localhost>
+Date: Sat, 12 Dec 2026 09:03:36 -0500
+Subject: [PATCH] android: flat, kind-prefixed module file names
+
+On Android every module is packaged flat in the app's native library dir (jniLibs), so the
+file name carries the kind: libdtiop_<op>.so, libdtformat_<name>.so, libdtstorage_<name>.so,
+each with a matching soname. This also keeps the jpeg/tiff format modules from shadowing the
+real libjpeg.so/libtiff.so, whose Android sonames are unversioned.
+---
+ src/imageio/format/CMakeLists.txt  | 7 +++++++
+ src/imageio/storage/CMakeLists.txt | 7 +++++++
+ src/iop/CMakeLists.txt             | 6 ++++++
+ 3 files changed, 20 insertions(+)
+
+diff --git a/src/imageio/format/CMakeLists.txt b/src/imageio/format/CMakeLists.txt
+index 120ff62..de80d64 100644
+--- a/src/imageio/format/CMakeLists.txt
++++ b/src/imageio/format/CMakeLists.txt
+@@ -59,6 +59,13 @@ endif()
+ 
+ foreach(module ${MODULES})
+     target_link_libraries(${module} PUBLIC lib_darktable)
++    if(ANDROID)
++      # Android: every module sits flat in the app's native library dir (jniLibs), so the file
++      # name carries the kind: libdtformat_<name>.so (common/module.c strips the prefix again).
++      # The soname matches: a module without DT_SONAME is known by its file name to bionic.
++      set_target_properties(${module} PROPERTIES OUTPUT_NAME "dtformat_${module}")
++      target_link_options(${module} PRIVATE "-Wl,-soname,libdtformat_${module}.so")
++    endif()
+     if (WIN32)
+         _detach_debuginfo (${module} ${CMAKE_INSTALL_LIBDIR}/darktable/plugins/imageio/format)
+     else()
+diff --git a/src/imageio/storage/CMakeLists.txt b/src/imageio/storage/CMakeLists.txt
+index f30a9ca..ebeda29 100644
+--- a/src/imageio/storage/CMakeLists.txt
++++ b/src/imageio/storage/CMakeLists.txt
+@@ -13,6 +13,13 @@ endforeach(module)
+ 
+ foreach(module ${MODULES})
+     target_link_libraries(${module} lib_darktable)
++    if(ANDROID)
++      # Android: every module sits flat in the app's native library dir (jniLibs), so the file
++      # name carries the kind: libdtstorage_<name>.so (common/module.c strips the prefix again).
++      # The soname matches: a module without DT_SONAME is known by its file name to bionic.
++      set_target_properties(${module} PROPERTIES OUTPUT_NAME "dtstorage_${module}")
++      target_link_options(${module} PRIVATE "-Wl,-soname,libdtstorage_${module}.so")
++    endif()
+     if (WIN32)
+         _detach_debuginfo (${module} ${CMAKE_INSTALL_LIBDIR}/darktable/plugins/imageio/storage)
+     else()
+diff --git a/src/iop/CMakeLists.txt b/src/iop/CMakeLists.txt
+index 92cb002..6161db6 100644
+--- a/src/iop/CMakeLists.txt
++++ b/src/iop/CMakeLists.txt
+@@ -38,6 +38,12 @@ macro (add_iop _lib _src)
+   # to "", no compilation will happen. this is needed for proper IDE support.
+   add_library(${_lib} MODULE ${_output} ${OPT_SRC} ${_input})
+   target_link_libraries(${_lib} lib_darktable)
++  if(ANDROID)
++    # Android: modules sit flat in the app's native library dir as libdtiop_<op>.so
++    # (common/module.c strips the prefix to get the op back)
++    set_target_properties(${_lib} PROPERTIES OUTPUT_NAME "dtiop_${_lib}")
++    target_link_options(${_lib} PRIVATE "-Wl,-soname,libdtiop_${_lib}.so")
++  endif()
+ 
+   if (WIN32)
+     _detach_debuginfo (${_lib} ${CMAKE_INSTALL_LIBDIR}/darktable/plugins)

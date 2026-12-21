@@ -1,0 +1,3 @@
+error: line 841: AtomicOr: expected Pointer to point to a value of type Result Type
+  %521 = OpAtomicOr %uint %517 %uint_1 %uint_80 %uint_0
+

@@ -1,0 +1,8 @@
+<resources>
+    <!-- Neutral, no tint. The window is edge to edge (MainActivity.enableEdgeToEdge); the system
+         bars are transparent over the app's own bar grey. windowBackground matches the panels so
+         the first frame and the rotation do not flash. -->
+    <style name="Theme.DtDarkroom" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/dt_panel</item>
+    </style>
+</resources>

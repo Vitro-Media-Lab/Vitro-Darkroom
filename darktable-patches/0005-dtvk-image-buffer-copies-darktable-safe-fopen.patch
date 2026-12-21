@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dtandroid-host <host@dtandroid.invalid>
+Date: Sat, 12 Dec 2026 09:02:51 -0500
+Subject: [PATCH 05/23] dtvk: image<->buffer copies, darktable-safe fopen
+
+Adds dt_opencl_enqueue_copy_image_to_buffer/copy_buffer_to_image (used
+by common/gaussian.c) and uses g_fopen inside darktable (fopen is
+poisoned there).
+---
+ src/common/dtvk/dtvk_core.c | 41 +++++++++++++++++++++++++++++++++++--
+ 1 file changed, 39 insertions(+), 2 deletions(-)
+
+diff --git a/src/common/dtvk/dtvk_core.c b/src/common/dtvk/dtvk_core.c
+index 6d079ff175..4d1e466540 100644
+--- a/src/common/dtvk/dtvk_core.c
++++ b/src/common/dtvk/dtvk_core.c
+@@ -20,7 +20,10 @@
+ #include "common/dtvk/dtvk_core.h"
+ #include "common/dtvk/dtvk_reflect.h"
+ #define dtvk_mem_t _cl_mem
++#include <glib/gstdio.h>
++#define DTVK_FOPEN g_fopen /* darktable poisons fopen */
+ #else
++#define DTVK_FOPEN fopen
+ #include "dtvk_opencl.h"
+ #include "dtvk_reflect.h"
+ #endif
+@@ -800,7 +803,7 @@ int dtvk_get_device_info(int devid, dtvk_device_info_t *info)
+ 
+ int dtvk_program_load_file(int prog, const char *path)
+ {
+-  FILE *f = fopen(path, "rb");
++  FILE *f = DTVK_FOPEN(path, "rb");
+   if(!f)
+   {
+     ERR("cannot open %s", path);
+@@ -1717,6 +1720,40 @@ int dt_opencl_enqueue_copy_image(const int devid, const cl_mem src, cl_mem dst,
+   return CL_SUCCESS;
+ }
+ 
++static int img_buf_copy(const int devid, cl_mem img, cl_mem buf, const size_t offset,
++                        const size_t *origin, const size_t *region, const int to_buffer)
++{
++  if(!DEVOK(devid)) return DT_OPENCL_NODEVICE;
++  if(!img || !buf || !img->is_image || buf->is_image) return CL_INVALID_MEM_OBJECT;
++  const size_t ox = origin ? origin[0] : 0, oy = origin ? origin[1] : 0;
++  if(ox + region[0] > (size_t)img->width || oy + region[1] > (size_t)img->height
++     || offset + region[0] * region[1] * img->bpp > buf->size)
++    return CL_INVALID_VALUE;
++  LOCK();
++  cmd_begin();
++  VkBufferImageCopy bic = { .bufferOffset = offset, .bufferRowLength = 0, .bufferImageHeight = 0,
++                            .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
++                            .imageOffset = { (int32_t)ox, (int32_t)oy, 0 },
++                            .imageExtent = { (uint32_t)region[0], (uint32_t)region[1], 1 } };
++  if(to_buffer) vkCmdCopyImageToBuffer(g.cmd, img->img, VK_IMAGE_LAYOUT_GENERAL, buf->buf, 1, &bic);
++  else vkCmdCopyBufferToImage(g.cmd, buf->buf, img->img, VK_IMAGE_LAYOUT_GENERAL, 1, &bic);
++  cmd_barrier();
++  UNLOCK();
++  return CL_SUCCESS;
++}
++
++int dt_opencl_enqueue_copy_image_to_buffer(const int devid, const cl_mem src_image, cl_mem dst_buffer,
++                                           const size_t *origin, const size_t *region, const size_t offset)
++{
++  return img_buf_copy(devid, src_image, dst_buffer, offset, origin, region, 1);
++}
++
++int dt_opencl_enqueue_copy_buffer_to_image(const int devid, const cl_mem src_buffer, cl_mem dst_image,
++                                           const size_t offset, const size_t *origin, const size_t *region)
++{
++  return img_buf_copy(devid, dst_image, src_buffer, offset, origin, region, 0);
++}
++
+ void *dt_opencl_duplicate_image(const int devid, const cl_mem src)
+ {
+   if(!src || !src->is_image) return NULL;
+@@ -1850,7 +1887,7 @@ void dt_opencl_dump_pipe_pfm(const char *mod, const int devid, const cl_mem img,
+     char path[1024];
+     snprintf(path, sizeof(path), "%s/%s_%s_%s.pfm", dir, pipe ? pipe : "pipe", mod ? mod : "mod",
+              input ? "in" : "out");
+-    FILE *f = fopen(path, "wb");
++    FILE *f = DTVK_FOPEN(path, "wb");
+     if(f)
+     {
+       fprintf(f, "%s\n%d %d\n-1.0\n", ch == 1 ? "Pf" : "PF", w, h);
