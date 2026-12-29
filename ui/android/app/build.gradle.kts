@@ -28,8 +28,8 @@ android {
         buildConfigField("String", "EXPORT_DIR", if (playBuild) "\"Vitro Darkroom\"" else "\"dt-darkroom\"")
         minSdk = 29
         targetSdk = 36
-        versionCode = 45
-        versionName = "0.6.2"
+        versionCode = 46
+        versionName = "0.6.3"
         ndk {
             // libdarktable will only be built for arm64; keep the APK honest now.
             abiFilters += listOf("arm64-v8a")

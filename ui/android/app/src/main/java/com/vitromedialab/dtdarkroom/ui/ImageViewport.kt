@@ -8,6 +8,9 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,13 +41,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vitromedialab.dtdarkroom.engine.NormRect
 import com.vitromedialab.dtdarkroom.ui.theme.Dt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
  * The image. Pinch to zoom, drag to pan, double tap toggles fit / 1:1.
  * Press and hold the "before" button (bottom left) to see the original (darktable history item 0, no edits).
+ * Press and hold the histogram button (bottom right) for an RGB histogram of the picture as shown at fit.
  *
  * Past fit, a zoom > 0 render (darktable's full pipe) covers the visible window plus a margin of
  * half the viewport on each side (clamped to the image), at screen resolution. While panning or
@@ -277,13 +283,37 @@ fun ImageViewport(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) { Text(if (showBefore) "before" else "hold: before", color = Dt.text, fontSize = 12.sp) }
 
-        // zoom readout (render times are in diagnostics, not on the image)
-        if (preview != null) Text(
-            "${(zs * 100f / oneToOne).roundToInt()}%",
-            color = Dt.textDim, fontSize = 11.sp,
-            modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)
-                .clip(RoundedCornerShape(10.dp)).background(Dt.scrim).padding(horizontal = 8.dp, vertical = 4.dp),
-        )
+        // bottom right: histogram button (press and hold), zoom readout (render times are in diagnostics)
+        if (preview != null) {
+            var histHeld by remember { mutableStateOf(false) }
+            var hist by remember { mutableStateOf<Histogram?>(null) }
+            // counted while the button is held, again whenever the picture on screen changes
+            LaunchedEffect(histHeld, preview) {
+                if (!histHeld) { hist = null; return@LaunchedEffect }
+                hist = withContext(Dispatchers.Default) { Histogram.of(preview) }
+            }
+            if (histHeld) HistogramPanel(hist, Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 52.dp))
+            Row(Modifier.align(Alignment.BottomEnd).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.clip(RoundedCornerShape(16.dp))
+                        .background(if (histHeld) Dt.fillActive else Dt.scrim)
+                        .pointerInput(Unit) {
+                            detectTapGestures(onPress = {
+                                histHeld = true
+                                tryAwaitRelease()
+                                histHeld = false
+                            })
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) { HistogramGlyph(Dt.text) }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "${(zs * 100f / oneToOne).roundToInt()}%",
+                    color = Dt.textDim, fontSize = 11.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(Dt.scrim).padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
         if (showBefore) Text("BEFORE", color = Dt.text, fontSize = 12.sp,
             modifier = Modifier.align(Alignment.TopCenter).padding(10.dp))
     }
